@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.0](https://github.com/openai/terraform-provider-openai/compare/v1.7.0...v1.8.0) (2026-12-01)
+
+
+### Features
+
+* manage organization and project health alert rules ([#175](https://github.com/openai/terraform-provider-openai/issues/175)) ([8885edd](https://github.com/openai/terraform-provider-openai/commit/8885edd5bf3b6f474c6d838b46b4570cecf94000))
+
 ## [1.7.0](https://github.com/openai/terraform-provider-openai/compare/v1.6.0...v1.7.0) (2026-11-30)
 
 
