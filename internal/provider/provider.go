@@ -24,6 +24,7 @@ import (
 	resourceinvite "github.com/openai/terraform-provider-openai/internal/provider/resources/invite"
 	resourcemcptunnel "github.com/openai/terraform-provider-openai/internal/provider/resources/mcp_tunnel"
 	resourceorganizationdataretention "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_data_retention"
+	resourceorganizationhealthalertrule "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_health_alert_rule"
 	resourceorganizationspendalert "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_spend_alert"
 	resourceorganizationspendlimit "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_spend_limit"
 	resourceorganizationuser "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_user"
@@ -32,6 +33,7 @@ import (
 	resourceprojectdataretention "github.com/openai/terraform-provider-openai/internal/provider/resources/project_data_retention"
 	resourceprojectgroup "github.com/openai/terraform-provider-openai/internal/provider/resources/project_group"
 	resourceprojectgrouprole "github.com/openai/terraform-provider-openai/internal/provider/resources/project_group_role"
+	resourceprojecthealthalertrule "github.com/openai/terraform-provider-openai/internal/provider/resources/project_health_alert_rule"
 	resourceprojecthostedtoolpermissions "github.com/openai/terraform-provider-openai/internal/provider/resources/project_hosted_tool_permissions"
 	resourceprojectmodelpermissions "github.com/openai/terraform-provider-openai/internal/provider/resources/project_model_permissions"
 	resourceprojectratelimit "github.com/openai/terraform-provider-openai/internal/provider/resources/project_rate_limit"
@@ -358,6 +360,8 @@ func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resour
 		resourceprojectspendlimit.NewProjectSpendLimitResource,
 		resourcetenantworkloadidentityprovider.NewTenantWorkloadIdentityProviderResource,
 		resourcetenantworkloadidentityfederationrule.NewTenantWorkloadIdentityFederationRuleResource,
+		resourceorganizationhealthalertrule.NewOrganizationHealthAlertRuleResource,
+		resourceprojecthealthalertrule.NewProjectHealthAlertRuleResource,
 		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProviderResource,
 		resourceworkspaceworkloadidentityfederationrule.NewWorkspaceWorkloadIdentityFederationRuleResource,
 	}
@@ -418,6 +422,8 @@ func (p *OpenAIProvider) DataSources(ctx context.Context) []func() datasource.Da
 		resourcetenantworkloadidentityprovider.NewTenantWorkloadIdentityProvidersDataSource,
 		resourcetenantworkloadidentityfederationrule.NewTenantWorkloadIdentityFederationRuleDataSource,
 		resourcetenantworkloadidentityfederationrule.NewTenantWorkloadIdentityFederationRulesDataSource,
+		resourceorganizationhealthalertrule.NewOrganizationHealthAlertRulesDataSource,
+		resourceprojecthealthalertrule.NewProjectHealthAlertRulesDataSource,
 		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProviderDataSource,
 		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProvidersDataSource,
 		resourceworkspaceworkloadidentityfederationrule.NewWorkspaceWorkloadIdentityFederationRuleDataSource,
