@@ -1163,6 +1163,26 @@ func (r *exactNumberResponse) UnmarshalJSON(data []byte) error {
 	return decoder.Decode((*map[string]any)(r))
 }
 
+// RequestFieldUnchanged compares known planned values with the refreshed state.
+// Terraform can mark omitted computed fields unknown when another attribute changes.
+func RequestFieldUnchanged(planned, prior attr.Value) bool {
+	if planned.IsUnknown() || planned.Equal(prior) {
+		return true
+	}
+	obj, ok := planned.(types.Object)
+	old, oldOK := prior.(types.Object)
+	if !ok || !oldOK || obj.IsNull() || old.IsNull() || old.IsUnknown() {
+		return false
+	}
+	previous := old.Attributes()
+	for name, field := range obj.Attributes() {
+		if !RequestFieldUnchanged(field, previous[name]) {
+			return false
+		}
+	}
+	return true
+}
+
 func StructuredBodyValue(ctx context.Context, value attr.Value, kind string) (any, error) {
 	if err := validateStructuredValue(ctx, value, kind); err != nil {
 		return nil, err
@@ -1416,6 +1436,24 @@ func jsonAttribute(ctx context.Context, raw any, targetType attr.Type) (attr.Val
 			return nil, fmt.Errorf("invalid list response")
 		}
 		return value, nil
+	case types.SetType:
+		items, ok := raw.([]any)
+		if !ok {
+			return nil, fmt.Errorf("expected a JSON array")
+		}
+		values := make([]attr.Value, 0, len(items))
+		for _, item := range items {
+			value, err := jsonAttribute(ctx, item, typ.ElemType)
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, value)
+		}
+		set, diags := types.SetValue(typ.ElemType, values)
+		if diags.HasError() {
+			return nil, fmt.Errorf("invalid set response")
+		}
+		return set, nil
 	case types.ObjectType:
 		object, ok := raw.(map[string]any)
 		if !ok {
@@ -1519,6 +1557,32 @@ func ApplyObjectListResponseField(ctx context.Context, response map[string]any, 
 		*target = value.(types.List)
 	} else if target.IsUnknown() {
 		*target = types.ListNull(targetType.(types.ListType).ElemType)
+	}
+	return nil
+}
+
+func ApplyNumberResponseField(ctx context.Context, response map[string]any, paths []string, target *types.Number, targetType attr.Type, required bool) error {
+	value, found, err := structuredResponseValue(ctx, response, paths, targetType, required)
+	if err != nil {
+		return err
+	}
+	if found {
+		*target = value.(types.Number)
+	} else if target.IsUnknown() {
+		*target = types.NumberNull()
+	}
+	return nil
+}
+
+func ApplyInt64SetResponseField(ctx context.Context, response map[string]any, paths []string, target *types.Set, targetType attr.Type, required bool) error {
+	value, found, err := structuredResponseValue(ctx, response, paths, targetType, required)
+	if err != nil {
+		return err
+	}
+	if found {
+		*target = value.(types.Set)
+	} else if target.IsUnknown() {
+		*target = types.SetNull(types.Int64Type)
 	}
 	return nil
 }
@@ -2021,7 +2085,11 @@ func nextPageCursor(response map[string]any, items []any) string {
 	return ""
 }
 
-func (c *APIClient) PaginatedRequest(ctx context.Context, method string, path string, pathParams map[string]string, queryParams map[string]string) (responseData map[string]any, err error) {
+func (c *APIClient) PaginatedRequest(ctx context.Context, method string, path string, pathParams map[string]string, queryParams map[string]string) (map[string]any, error) {
+	return c.PaginatedRequestWithCursor(ctx, method, path, pathParams, queryParams, "after")
+}
+
+func (c *APIClient) PaginatedRequestWithCursor(ctx context.Context, method string, path string, pathParams map[string]string, queryParams map[string]string, cursorParam string) (responseData map[string]any, err error) {
 	if method != http.MethodGet {
 		return c.Request(ctx, method, path, pathParams, queryParams, nil)
 	}
@@ -2076,7 +2144,12 @@ func (c *APIClient) PaginatedRequest(ctx context.Context, method string, path st
 		if !ok {
 			return nil, fmt.Errorf("pagination response field %q is not a bool for %s", "has_more", path)
 		}
-		cursor := strings.TrimSpace(nextPageCursor(response, pageItems))
+		cursor := ""
+		if cursorParam == "after" {
+			cursor = strings.TrimSpace(nextPageCursor(response, pageItems))
+		} else if next, ok := response["next"].(string); ok {
+			cursor = strings.TrimSpace(next)
+		}
 		if !hasMore {
 			if merged == nil {
 				merged = map[string]any{}
@@ -2093,7 +2166,7 @@ func (c *APIClient) PaginatedRequest(ctx context.Context, method string, path st
 			return nil, fmt.Errorf("pagination cursor repeated for %s: %q", path, cursor)
 		}
 		seenCursors[cursor] = struct{}{}
-		nextQueryParams["after"] = cursor
+		nextQueryParams[cursorParam] = cursor
 	}
 }
 
