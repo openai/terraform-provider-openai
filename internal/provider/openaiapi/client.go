@@ -446,6 +446,11 @@ func IsAPIError(err error, status int, codes ...string) bool {
 	return false
 }
 
+func IsAPIErrorWithParam(err error, status int, param string, codes ...string) bool {
+	var apiErr *openai.Error
+	return errors.As(err, &apiErr) && apiErr.Param == param && IsAPIError(err, status, codes...)
+}
+
 func IsNotFoundMessage(err error, message string) bool {
 	var apiErr *openai.Error
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && apiErr.Message == message
