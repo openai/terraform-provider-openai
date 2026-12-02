@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.1](https://github.com/openai/terraform-provider-openai/compare/v1.8.0...v1.8.1) (2026-12-02)
+
+
+### Performance Improvements
+
+* batch refreshes for service accounts, group users, and federation rules ([#179](https://github.com/openai/terraform-provider-openai/issues/179)) ([f78ed32](https://github.com/openai/terraform-provider-openai/commit/f78ed327348d2164413c7d599fcab35881e40da8))
+
 ## [1.8.0](https://github.com/openai/terraform-provider-openai/compare/v1.7.0...v1.8.0) (2026-12-01)
 
 
