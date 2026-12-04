@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.9.0](https://github.com/openai/terraform-provider-openai/compare/v1.8.1...v1.9.0) (2026-12-04)
+
+
+### Features
+
+* add organization settings resources and data sources ([#182](https://github.com/openai/terraform-provider-openai/issues/182)) ([f65b7f0](https://github.com/openai/terraform-provider-openai/commit/f65b7f01170ffb8047e83949eaabfdee206ca546))
+
 ## [1.8.1](https://github.com/openai/terraform-provider-openai/compare/v1.8.0...v1.8.1) (2026-12-02)
 
 
