@@ -23,8 +23,11 @@ import (
 	resourcegroupuser "github.com/openai/terraform-provider-openai/internal/provider/resources/group_user"
 	resourceinvite "github.com/openai/terraform-provider-openai/internal/provider/resources/invite"
 	resourcemcptunnel "github.com/openai/terraform-provider-openai/internal/provider/resources/mcp_tunnel"
+	resourceorganizationapikeysettings "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_api_key_settings"
 	resourceorganizationdataretention "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_data_retention"
 	resourceorganizationhealthalertrule "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_health_alert_rule"
+	resourceorganizationprofile "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_profile"
+	resourceorganizationservicetiersettings "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_service_tier_settings"
 	resourceorganizationspendalert "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_spend_alert"
 	resourceorganizationspendlimit "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_spend_limit"
 	resourceorganizationuser "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_user"
@@ -351,6 +354,9 @@ func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resour
 		resourceprojectgroup.NewProjectGroupResource,
 		resourceprojectserviceaccount.NewProjectServiceAccountResource,
 		resourcecertificate.NewCertificateResource,
+		resourceorganizationprofile.NewOrganizationProfileResource,
+		resourceorganizationservicetiersettings.NewOrganizationServiceTierSettingsResource,
+		resourceorganizationapikeysettings.NewOrganizationApiKeySettingsResource,
 		resourceorganizationdataretention.NewOrganizationDataRetentionResource,
 		resourceorganizationspendlimit.NewOrganizationSpendLimitResource,
 		resourceprojectmodelpermissions.NewProjectModelPermissionsResource,
@@ -397,6 +403,9 @@ func (p *OpenAIProvider) DataSources(ctx context.Context) []func() datasource.Da
 		resourceproject.NewProjectDataSource,
 		resourcecertificate.NewCertificateDataSource,
 		resourcecertificate.NewCertificatesDataSource,
+		resourceorganizationprofile.NewOrganizationProfileDataSource,
+		resourceorganizationservicetiersettings.NewOrganizationServiceTierSettingsDataSource,
+		resourceorganizationapikeysettings.NewOrganizationApiKeySettingsDataSource,
 		resourceorganizationdataretention.NewOrganizationDataRetentionDataSource,
 		resourceorganizationspendlimit.NewOrganizationSpendLimitDataSource,
 		resourceprojectmodelpermissions.NewProjectModelPermissionsDataSource,
