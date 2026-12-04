@@ -260,7 +260,7 @@
     "internal/provider/openaiapi/tenant_not_found_test.go": "7c5b7f8d0a19764885ad930856ef25461ef6cf0158652dda3357ff45a16d84d3",
     "internal/provider/organization_refresh_test.go": "f8610d3510b2df4a29e583881859a7aebd90f84c2660f8056b122f177b85ea03",
     "internal/provider/organization_settings_protocol_test.go": "aabd7dfbcbc969df5cb3054e16b87023fa6387713e4c68d242609a8ebb8c2af7",
-    "internal/provider/provider.go": "b96494db761cfdc74c199e651979348e7f1afce7dfa08506945eefd88381ed17",
+    "internal/provider/provider.go": "9ef01129b9cd4c8ced616b06de6db57c765a2860b72dd5cd6181f7287760d2cf",
     "internal/provider/provider_security.go": "edcb28e35007c69b8753b5cdbc6ce1782645707f1a7a1998ebb6d68c884ff331",
     "internal/provider/provider_security_test.go": "da8b4ec79b1a1ee740886c57531c8a33476b608f39aaa778f11ffef8057e97b4",
     "internal/provider/provider_test.go": "3b47db09a56b6a059ceb58be97d1fc0a9c4ffb5ccd11dc38ddccd26b14105466",
