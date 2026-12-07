@@ -20,7 +20,10 @@ import (
 func TestProjectAPIKeySpendLimitProtocol(t *testing.T) {
 	const addr = "openai_project_api_key_spend_limit.test"
 	var mu sync.Mutex
-	var limit map[string]any
+	key := map[string]any{
+		"id": "key_test", "owner": map[string]string{"type": "service_account"},
+		"spend_limit": nil,
+	}
 	var writes []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -41,7 +44,7 @@ func TestProjectAPIKeySpendLimitProtocol(t *testing.T) {
 			}
 			encoded, _ := json.Marshal(body)
 			writes = append(writes, string(encoded))
-			limit, _ = body["spend_limit"].(map[string]any)
+			limit, _ := body["spend_limit"].(map[string]any)
 			if limit != nil {
 				status := "inactive"
 				if limit["threshold_amount"] == float64(1000) {
@@ -49,16 +52,14 @@ func TestProjectAPIKeySpendLimitProtocol(t *testing.T) {
 				}
 				limit["enforcement"] = map[string]string{"status": status}
 			}
+			key["spend_limit"] = limit
 		default:
 			t.Error("managing the limit must never revoke the key")
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id": "key_test", "owner": map[string]string{"type": "service_account"},
-			"spend_limit": limit,
-		})
+		_ = json.NewEncoder(w).Encode(key)
 	}))
 	defer server.Close()
 	t.Setenv("OPENAI_ADMIN_KEY", "sk-admin-synthetic")
@@ -101,14 +102,19 @@ data "openai_project_api_key_spend_limit" "test" {
 			{PreConfig: func() {
 				mu.Lock()
 				defer mu.Unlock()
-				limit = nil
+				key["spend_limit"] = nil
+			}, Config: config(1000), Check: resource.TestCheckResourceAttr(addr, "threshold_amount", "1000")},
+			{PreConfig: func() {
+				mu.Lock()
+				defer mu.Unlock()
+				delete(key, "spend_limit")
 			}, Config: config(1000), Check: resource.TestCheckResourceAttr(addr, "threshold_amount", "1000")},
 		},
 	})
 	mu.Lock()
 	defer mu.Unlock()
 	const updated = `{"spend_limit":{"currency":"USD","interval":"month","threshold_amount":1000}}`
-	want := []string{`{"spend_limit":{"currency":"USD","interval":"month","threshold_amount":2000}}`, updated, updated, `{"spend_limit":null}`}
+	want := []string{`{"spend_limit":{"currency":"USD","interval":"month","threshold_amount":2000}}`, updated, updated, updated, `{"spend_limit":null}`}
 	if !reflect.DeepEqual(writes, want) {
 		t.Errorf("writes = %v, want %v", writes, want)
 	}

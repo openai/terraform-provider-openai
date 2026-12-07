@@ -208,7 +208,7 @@ func (r *ProjectApiKeySpendLimitResource) Read(ctx context.Context, req resource
 		resp.Diagnostics.AddError("OpenAI API request failed", err.Error())
 		return
 	}
-	if value, ok := responseData["spend_limit"]; ok && value == nil {
+	if responseData["spend_limit"] == nil {
 		resp.State.RemoveResource(ctx)
 		return
 	}
