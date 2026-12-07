@@ -32,6 +32,7 @@ import (
 	resourceorganizationspendlimit "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_spend_limit"
 	resourceorganizationuser "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_user"
 	resourceproject "github.com/openai/terraform-provider-openai/internal/provider/resources/project"
+	resourceprojectapikeyspendlimit "github.com/openai/terraform-provider-openai/internal/provider/resources/project_api_key_spend_limit"
 	resourceprojectcertificates "github.com/openai/terraform-provider-openai/internal/provider/resources/project_certificates"
 	resourceprojectdataretention "github.com/openai/terraform-provider-openai/internal/provider/resources/project_data_retention"
 	resourceprojectgroup "github.com/openai/terraform-provider-openai/internal/provider/resources/project_group"
@@ -368,6 +369,7 @@ func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resour
 		resourceorganizationprofile.NewOrganizationProfileResource,
 		resourceorganizationservicetiersettings.NewOrganizationServiceTierSettingsResource,
 		resourceorganizationapikeysettings.NewOrganizationApiKeySettingsResource,
+		resourceprojectapikeyspendlimit.NewProjectApiKeySpendLimitResource,
 		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProviderResource,
 		resourceworkspaceworkloadidentityfederationrule.NewWorkspaceWorkloadIdentityFederationRuleResource,
 	}
@@ -433,6 +435,7 @@ func (p *OpenAIProvider) DataSources(ctx context.Context) []func() datasource.Da
 		resourceorganizationprofile.NewOrganizationProfileDataSource,
 		resourceorganizationservicetiersettings.NewOrganizationServiceTierSettingsDataSource,
 		resourceorganizationapikeysettings.NewOrganizationApiKeySettingsDataSource,
+		resourceprojectapikeyspendlimit.NewProjectApiKeySpendLimitDataSource,
 		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProviderDataSource,
 		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProvidersDataSource,
 		resourceworkspaceworkloadidentityfederationrule.NewWorkspaceWorkloadIdentityFederationRuleDataSource,
