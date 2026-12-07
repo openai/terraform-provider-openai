@@ -6,8 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 )
 
 func TestTenantRuleNotFoundUsesExactResponse(t *testing.T) {
@@ -55,7 +55,7 @@ func TestTenantRuleNotFoundUsesExactResponse(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(test.status)
 				_, _ = io.WriteString(w, test.body)
@@ -64,6 +64,7 @@ func TestTenantRuleNotFoundUsesExactResponse(t *testing.T) {
 
 			client := openai.NewClient(
 				option.WithBaseURL(server.URL),
+				option.WithHTTPClient(server.Client()),
 				option.WithAPIKey("synthetic-tenant-key"),
 				option.WithMaxRetries(0),
 			)

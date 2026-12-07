@@ -13,8 +13,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	openai "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	openaiapi "github.com/openai/terraform-provider-openai/internal/provider/openaiapi"
 	resourcecertificate "github.com/openai/terraform-provider-openai/internal/provider/resources/certificate"
 	resourceexternalkey "github.com/openai/terraform-provider-openai/internal/provider/resources/external_key"
@@ -290,6 +290,10 @@ func (p *OpenAIProvider) Configure(ctx context.Context, req provider.ConfigureRe
 			option.WithBaseURL(endpoint.String()),
 			option.WithHTTPClient(newCredentialAudienceHTTPClient(endpoint)),
 			option.WithAPIKey(apiKey),
+		}
+		// validateAPIBaseURL permits HTTP only for localhost and loopback IPs.
+		if endpoint.Scheme == "http" {
+			options = append(options, option.WithUnsafeAllowHTTP())
 		}
 		if sendPlatformHeaders {
 			if strings.TrimSpace(organization) != "" {

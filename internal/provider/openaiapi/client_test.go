@@ -21,15 +21,19 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	openai "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 )
+
+func newTestClient(server *httptest.Server) openai.Client {
+	return openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL), option.WithHTTPClient(server.Client()))
+}
 
 func TestRequestExpandsPathQueryAndUserAgent(t *testing.T) {
 	var gotPath string
 	var gotLimit string
 	var gotUserAgent string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		gotLimit = r.URL.Query().Get("limit")
 		gotUserAgent = r.Header.Get("User-Agent")
@@ -40,7 +44,7 @@ func TestRequestExpandsPathQueryAndUserAgent(t *testing.T) {
 
 	client := &APIClient{
 		ProviderVersion: "test",
-		Client:          openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:          newTestClient(server),
 	}
 	response, err := client.Request(
 		context.Background(),
@@ -69,7 +73,7 @@ func TestRequestExpandsPathQueryAndUserAgent(t *testing.T) {
 
 func TestRequestRejectsPathDotSegments(t *testing.T) {
 	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		http.Error(w, "unexpected request", http.StatusInternalServerError)
 	}))
@@ -77,7 +81,7 @@ func TestRequestRejectsPathDotSegments(t *testing.T) {
 
 	client := &APIClient{
 		ProviderVersion: "test",
-		Client:          openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:          newTestClient(server),
 	}
 	tests := []struct {
 		name   string
@@ -362,7 +366,7 @@ func TestRequestRejectsOversizedResponsesWithoutRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			var calls atomic.Int64
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				if test.statusCode >= http.StatusInternalServerError {
@@ -384,7 +388,7 @@ func TestRequestRejectsOversizedResponsesWithoutRetry(t *testing.T) {
 			maxRetries := 2
 			client := &APIClient{
 				ProviderVersion:   "test",
-				Client:            openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+				Client:            newTestClient(server),
 				maxResponseBytes:  32,
 				requestMaxRetries: &maxRetries,
 			}
@@ -411,7 +415,7 @@ func TestRequestAcceptsLargeOrganizationPayloadAtLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
 		_, _ = w.Write(payload)
@@ -420,7 +424,7 @@ func TestRequestAcceptsLargeOrganizationPayloadAtLimit(t *testing.T) {
 
 	client := &APIClient{
 		ProviderVersion:  "test",
-		Client:           openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:           newTestClient(server),
 		maxResponseBytes: int64(len(payload)),
 	}
 	response, err := client.Request(context.Background(), http.MethodGet, "/organization/users", nil, nil, nil)
@@ -469,7 +473,7 @@ func TestPaginatedRequestBoundsAggregateResponseBytes(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			var calls atomic.Int64
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				call := calls.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				if test.retry && call == 1 {
@@ -496,7 +500,7 @@ func TestPaginatedRequestBoundsAggregateResponseBytes(t *testing.T) {
 			maxRetries := 1
 			client := &APIClient{
 				ProviderVersion:           "test",
-				Client:                    openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+				Client:                    newTestClient(server),
 				maxResponseBytes:          aggregateSize,
 				maxPaginatedResponseBytes: test.limit,
 				requestMaxRetries:         &maxRetries,
@@ -540,7 +544,7 @@ func TestPaginatedRequestBoundsAggregateResponseBytes(t *testing.T) {
 
 func TestCachedRequestsRejectOversizedResponses(t *testing.T) {
 	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		call := calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		itemID := "member-1"
@@ -557,7 +561,7 @@ func TestCachedRequestsRejectOversizedResponses(t *testing.T) {
 	maxRetries := 2
 	client := &APIClient{
 		ProviderVersion:   "test",
-		Client:            openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:            newTestClient(server),
 		maxResponseBytes:  96,
 		requestMaxRetries: &maxRetries,
 	}
@@ -642,7 +646,7 @@ func TestRequestSharesRetryAfterCooldown(t *testing.T) {
 	var calls atomic.Int64
 	var callsMu sync.Mutex
 	var callTimes []time.Time
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		call := calls.Add(1)
 		callsMu.Lock()
 		callTimes = append(callTimes, time.Now())
@@ -663,7 +667,7 @@ func TestRequestSharesRetryAfterCooldown(t *testing.T) {
 	maxRetries := 0
 	client := &APIClient{
 		ProviderVersion:   "test",
-		Client:            openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:            newTestClient(server),
 		requestMaxRetries: &maxRetries,
 	}
 	_, err := client.Request(context.Background(), http.MethodGet, "/organization/groups", nil, nil, nil)
@@ -818,7 +822,7 @@ func TestRetryAfterCooldownDoesNotClearNewerGeneration(t *testing.T) {
 }
 
 func TestRequestAttemptTimingExcludesSharedCooldown(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": "group-1"})
 	}))
@@ -829,7 +833,7 @@ func TestRequestAttemptTimingExcludesSharedCooldown(t *testing.T) {
 	var lifecycleObservation requestObservation
 	client := &APIClient{
 		ProviderVersion:      "test",
-		Client:               openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:               newTestClient(server),
 		requestTimeout:       time.Second,
 		slowRequestThreshold: time.Second,
 		requestMaxRetries:    &maxRetries,
@@ -861,7 +865,7 @@ func TestRequestAttemptTimingExcludesSharedCooldown(t *testing.T) {
 
 func TestRequestReportsZeroAttemptsWhenCooldownExhaustsLifecycle(t *testing.T) {
 	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": "group-1"})
@@ -871,7 +875,7 @@ func TestRequestReportsZeroAttemptsWhenCooldownExhaustsLifecycle(t *testing.T) {
 	maxRetries := 0
 	client := &APIClient{
 		ProviderVersion:      "test",
-		Client:               openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:               newTestClient(server),
 		requestTimeout:       20 * time.Millisecond,
 		slowRequestThreshold: time.Second,
 		requestMaxRetries:    &maxRetries,
@@ -907,7 +911,7 @@ func TestRequestBoundsRetryLifecycleAndRedactsTelemetry(t *testing.T) {
 		var observations []requestObservation
 		client := &APIClient{
 			ProviderVersion:      "test",
-			Client:               openai.NewClient(option.WithAPIKey("test"), option.WithHTTPClient(transport)),
+			Client:               openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://example.invalid/v1/"), option.WithHTTPClient(transport)),
 			requestTimeout:       75 * time.Millisecond,
 			slowRequestThreshold: 10 * time.Millisecond,
 			requestMaxRetries:    &maxRetries,
@@ -991,7 +995,7 @@ func TestRequestBoundsRetryLifecycleAndRedactsTelemetry(t *testing.T) {
 }
 
 func TestRequestRecordsUnknownMutationResponseBytes(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
@@ -1003,7 +1007,7 @@ func TestRequestRecordsUnknownMutationResponseBytes(t *testing.T) {
 	var observations []requestObservation
 	client := &APIClient{
 		ProviderVersion:   "test",
-		Client:            openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:            newTestClient(server),
 		requestMaxRetries: &maxRetries,
 		requestObserver: func(observation requestObservation) {
 			observations = append(observations, observation)
@@ -1043,12 +1047,14 @@ func TestRequestRecordsUnknownMutationResponseBytes(t *testing.T) {
 	}
 }
 
+// Keep stalled handlers open until test cleanup. Returning on request cancellation
+// can send an empty response before the client observes its deadline.
 func TestRequestRetriesTimedOutGETAttempt(t *testing.T) {
 	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		call := calls.Add(1)
 		if call == 1 {
-			<-r.Context().Done()
+			<-t.Context().Done()
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -1061,9 +1067,9 @@ func TestRequestRetriesTimedOutGETAttempt(t *testing.T) {
 	var observations []requestObservation
 	client := &APIClient{
 		ProviderVersion:       "test",
-		Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:                newTestClient(server),
 		requestTimeout:        2 * time.Second,
-		requestAttemptTimeout: 10 * time.Millisecond,
+		requestAttemptTimeout: 200 * time.Millisecond,
 		slowRequestThreshold:  2 * time.Second,
 		requestMaxRetries:     &maxRetries,
 		requestObserver: func(observation requestObservation) {
@@ -1109,7 +1115,7 @@ func TestRequestRetriesTimedOutGETAttempt(t *testing.T) {
 
 func TestRequestRetriesTimedOutGETResponseBody(t *testing.T) {
 	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		call := calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		if call == 1 {
@@ -1117,7 +1123,7 @@ func TestRequestRetriesTimedOutGETResponseBody(t *testing.T) {
 			if flusher, ok := w.(http.Flusher); ok {
 				flusher.Flush()
 			}
-			<-r.Context().Done()
+			<-t.Context().Done()
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": "group-1"})
@@ -1127,9 +1133,9 @@ func TestRequestRetriesTimedOutGETResponseBody(t *testing.T) {
 	maxRetries := 1
 	client := &APIClient{
 		ProviderVersion:       "test",
-		Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:                newTestClient(server),
 		requestTimeout:        2 * time.Second,
-		requestAttemptTimeout: 10 * time.Millisecond,
+		requestAttemptTimeout: 200 * time.Millisecond,
 		slowRequestThreshold:  2 * time.Second,
 		requestMaxRetries:     &maxRetries,
 	}
@@ -1157,19 +1163,20 @@ func TestRequestPreservesRetryAfterWhenGETResponseBodyTimesOut(t *testing.T) {
 	var calls atomic.Int64
 	var callsMu sync.Mutex
 	var callTimes []time.Time
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		call := calls.Add(1)
 		callsMu.Lock()
 		callTimes = append(callTimes, time.Now())
 		callsMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if call == 1 {
-			w.Header().Set("Retry-After-Ms", "75")
+			// Exceed the attempt timeout plus the SDK's first retry backoff.
+			w.Header().Set("Retry-After-Ms", "900")
 			w.WriteHeader(http.StatusTooManyRequests)
 			if flusher, ok := w.(http.Flusher); ok {
 				flusher.Flush()
 			}
-			<-r.Context().Done()
+			<-t.Context().Done()
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": "group-1"})
@@ -1179,9 +1186,9 @@ func TestRequestPreservesRetryAfterWhenGETResponseBodyTimesOut(t *testing.T) {
 	maxRetries := 1
 	client := &APIClient{
 		ProviderVersion:       "test",
-		Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:                newTestClient(server),
 		requestTimeout:        2 * time.Second,
-		requestAttemptTimeout: 10 * time.Millisecond,
+		requestAttemptTimeout: 200 * time.Millisecond,
 		slowRequestThreshold:  2 * time.Second,
 		requestMaxRetries:     &maxRetries,
 	}
@@ -1206,13 +1213,13 @@ func TestRequestPreservesRetryAfterWhenGETResponseBodyTimesOut(t *testing.T) {
 
 	callsMu.Lock()
 	defer callsMu.Unlock()
-	if retryDelay := callTimes[1].Sub(callTimes[0]); retryDelay < 70*time.Millisecond {
+	if retryDelay := callTimes[1].Sub(callTimes[0]); retryDelay < 900*time.Millisecond {
 		t.Fatalf("retry did not honor Retry-After-Ms: %s", retryDelay)
 	}
 }
 
 func TestRequestKeepsGETAttemptContextThroughResponseBody(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		if flusher, ok := w.(http.Flusher); ok {
@@ -1226,7 +1233,7 @@ func TestRequestKeepsGETAttemptContextThroughResponseBody(t *testing.T) {
 	maxRetries := 0
 	client := &APIClient{
 		ProviderVersion:       "test",
-		Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:                newTestClient(server),
 		requestTimeout:        time.Second,
 		requestAttemptTimeout: 100 * time.Millisecond,
 		slowRequestThreshold:  time.Second,
@@ -1251,18 +1258,18 @@ func TestRequestKeepsGETAttemptContextThroughResponseBody(t *testing.T) {
 
 func TestRequestReportsExhaustedGETAttemptTimeouts(t *testing.T) {
 	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
-		<-r.Context().Done()
+		<-t.Context().Done()
 	}))
 	t.Cleanup(server.Close)
 
 	maxRetries := 0
 	client := &APIClient{
 		ProviderVersion:       "test",
-		Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:                newTestClient(server),
 		requestTimeout:        time.Second,
-		requestAttemptTimeout: 10 * time.Millisecond,
+		requestAttemptTimeout: 200 * time.Millisecond,
 		slowRequestThreshold:  time.Second,
 		requestMaxRetries:     &maxRetries,
 	}
@@ -1290,7 +1297,7 @@ func TestRequestReportsExhaustedGETAttemptTimeouts(t *testing.T) {
 
 func TestRequestDoesNotApplyAttemptTimeoutToMutation(t *testing.T) {
 	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		time.Sleep(25 * time.Millisecond)
 		w.Header().Set("Content-Type", "application/json")
@@ -1301,7 +1308,7 @@ func TestRequestDoesNotApplyAttemptTimeoutToMutation(t *testing.T) {
 	maxRetries := 1
 	client := &APIClient{
 		ProviderVersion:       "test",
-		Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:                newTestClient(server),
 		requestTimeout:        time.Second,
 		requestAttemptTimeout: time.Millisecond,
 		slowRequestThreshold:  time.Second,
@@ -1325,7 +1332,7 @@ func TestRequestDoesNotApplyAttemptTimeoutToMutation(t *testing.T) {
 
 func TestRequestUsesAdditionalRetriesForReads(t *testing.T) {
 	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		call := calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		if call <= defaultReadRequestMaxRetries {
@@ -1342,7 +1349,7 @@ func TestRequestUsesAdditionalRetriesForReads(t *testing.T) {
 
 	client := &APIClient{
 		ProviderVersion:      "test",
-		Client:               openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:               newTestClient(server),
 		requestTimeout:       time.Second,
 		slowRequestThreshold: time.Second,
 	}
@@ -1361,7 +1368,7 @@ func TestRequestUsesAdditionalRetriesForReads(t *testing.T) {
 
 func TestRequestKeepsDefaultRetryBudgetForMutations(t *testing.T) {
 	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Retry-After-Ms", "1")
@@ -1374,7 +1381,7 @@ func TestRequestKeepsDefaultRetryBudgetForMutations(t *testing.T) {
 
 	client := &APIClient{
 		ProviderVersion:      "test",
-		Client:               openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:               newTestClient(server),
 		requestTimeout:       time.Second,
 		slowRequestThreshold: time.Second,
 	}
@@ -1389,7 +1396,7 @@ func TestRequestKeepsDefaultRetryBudgetForMutations(t *testing.T) {
 
 func TestRequestRecordsRetryAttempts(t *testing.T) {
 	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		call := calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		if call == 1 {
@@ -1412,6 +1419,7 @@ func TestRequestRecordsRetryAttempts(t *testing.T) {
 		Client: openai.NewClient(
 			option.WithAPIKey("test"),
 			option.WithBaseURL(server.URL),
+			option.WithHTTPClient(server.Client()),
 			option.WithHeader("X-Stainless-Retry-Count", "42"),
 		),
 		requestTimeout:       time.Second,
@@ -1478,7 +1486,7 @@ func TestRequestWaitsForPendingObservationBeforeLifecycleCompletion(t *testing.T
 	releasePending := make(chan struct{})
 	attemptCompleted := make(chan struct{})
 	lifecycleCompleted := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-pendingStarted
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": "group-1"})
@@ -1495,7 +1503,7 @@ func TestRequestWaitsForPendingObservationBeforeLifecycleCompletion(t *testing.T
 	maxRetries := 0
 	client := &APIClient{
 		ProviderVersion:      "test",
-		Client:               openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:               newTestClient(server),
 		requestTimeout:       time.Second,
 		slowRequestThreshold: time.Millisecond,
 		requestMaxRetries:    &maxRetries,
@@ -1606,7 +1614,7 @@ func TestRequestRetryAfterLifecycleBudget(t *testing.T) {
 					return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 				})
 				client := &APIClient{
-					Client:         openai.NewClient(option.WithAPIKey("synthetic-key"), option.WithHTTPClient(transport)),
+					Client:         openai.NewClient(option.WithAPIKey("synthetic-key"), option.WithBaseURL("https://example.invalid/v1/"), option.WithHTTPClient(transport)),
 					requestTimeout: test.timeout,
 				}
 				ctx := context.Background()
@@ -1639,7 +1647,7 @@ func TestRequestRetryAfterLifecycleBudget(t *testing.T) {
 
 func TestPaginatedRequestFollowsNextCursor(t *testing.T) {
 	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Query().Get("after") {
@@ -1663,7 +1671,7 @@ func TestPaginatedRequestFollowsNextCursor(t *testing.T) {
 
 	client := &APIClient{
 		ProviderVersion: "test",
-		Client:          openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:          newTestClient(server),
 	}
 	response, err := client.PaginatedRequest(
 		context.Background(),
@@ -1688,7 +1696,7 @@ func TestPaginatedRequestFollowsNextCursor(t *testing.T) {
 }
 
 func TestPaginatedRequestClassifiesAPIErrors(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -1701,7 +1709,7 @@ func TestPaginatedRequestClassifiesAPIErrors(t *testing.T) {
 	var observation paginationObservation
 	client := &APIClient{
 		ProviderVersion:   "test",
-		Client:            openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:            newTestClient(server),
 		requestMaxRetries: &maxRetries,
 		paginationObserver: func(got paginationObservation) {
 			observation = got
@@ -1723,7 +1731,7 @@ func TestPaginatedRequestClassifiesAPIErrors(t *testing.T) {
 }
 
 func TestPaginatedRequestRejectsRepeatedCursor(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data":     []map[string]any{{"id": "role_1"}},
@@ -1735,7 +1743,7 @@ func TestPaginatedRequestRejectsRepeatedCursor(t *testing.T) {
 
 	client := &APIClient{
 		ProviderVersion: "test",
-		Client:          openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:          newTestClient(server),
 	}
 	_, err := client.PaginatedRequest(
 		context.Background(),
@@ -1773,7 +1781,7 @@ func TestPaginatedRequestRejectsMalformedPageFields(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(test.response)
 			}))
@@ -1781,7 +1789,7 @@ func TestPaginatedRequestRejectsMalformedPageFields(t *testing.T) {
 
 			client := &APIClient{
 				ProviderVersion: "test",
-				Client:          openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+				Client:          newTestClient(server),
 			}
 			_, err := client.PaginatedRequest(
 				context.Background(),
@@ -1798,7 +1806,7 @@ func TestPaginatedRequestRejectsMalformedPageFields(t *testing.T) {
 }
 
 func TestPaginatedRequestRejectsMissingCursorWhenMorePagesRemain(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data":     []any{},
@@ -1809,7 +1817,7 @@ func TestPaginatedRequestRejectsMissingCursorWhenMorePagesRemain(t *testing.T) {
 
 	client := &APIClient{
 		ProviderVersion: "test",
-		Client:          openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:          newTestClient(server),
 	}
 	_, err := client.PaginatedRequest(
 		context.Background(),
@@ -1825,7 +1833,7 @@ func TestPaginatedRequestRejectsMissingCursorWhenMorePagesRemain(t *testing.T) {
 
 func TestCachedRequestCachesOnlyTheFirstPage(t *testing.T) {
 	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -1838,7 +1846,7 @@ func TestCachedRequestCachesOnlyTheFirstPage(t *testing.T) {
 
 	client := &APIClient{
 		ProviderVersion: "test",
-		Client:          openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:          newTestClient(server),
 	}
 	for range 2 {
 		response, err := client.CachedRequest(
@@ -1868,7 +1876,7 @@ func TestCachedRequestCachesOnlyTheFirstPage(t *testing.T) {
 
 func TestCachedPaginatedRequestCoalescesConcurrentCalls(t *testing.T) {
 	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Query().Get("after") {
@@ -1893,7 +1901,7 @@ func TestCachedPaginatedRequestCoalescesConcurrentCalls(t *testing.T) {
 	var observations []responseCacheObservation
 	client := &APIClient{
 		ProviderVersion: "test",
-		Client:          openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:          newTestClient(server),
 		responseCacheObserver: func(observation responseCacheObservation) {
 			observationsMu.Lock()
 			defer observationsMu.Unlock()
@@ -1958,7 +1966,7 @@ func TestCachedPaginatedRequestCoalescesConcurrentCalls(t *testing.T) {
 
 func TestCachedPaginatedRequestSupportsSingletonCache(t *testing.T) {
 	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -1970,7 +1978,7 @@ func TestCachedPaginatedRequestSupportsSingletonCache(t *testing.T) {
 
 	client := &APIClient{
 		ProviderVersion: "test",
-		Client:          openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:          newTestClient(server),
 	}
 	load := func() (map[string]any, error) {
 		return client.CachedPaginatedRequest(
@@ -2010,7 +2018,7 @@ func TestCachedPaginatedRequestSupportsSingletonCache(t *testing.T) {
 }
 
 func TestCachedPaginatedRequestReportsSanitizedCacheAndPaginationTelemetry(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Query().Get("after") {
 		case "":
@@ -2034,7 +2042,7 @@ func TestCachedPaginatedRequestReportsSanitizedCacheAndPaginationTelemetry(t *te
 	var paginationObservations []paginationObservation
 	client := &APIClient{
 		ProviderVersion: "test",
-		Client:          openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:          newTestClient(server),
 		responseCacheObserver: func(observation responseCacheObservation) {
 			cacheObservations = append(cacheObservations, observation)
 		},
@@ -2158,7 +2166,7 @@ func TestCachedPaginatedRequestRetriesAfterInFlightInvalidation(t *testing.T) {
 	releaseFirst := make(chan struct{})
 	var releaseFirstOnce sync.Once
 	release := func() { releaseFirstOnce.Do(func() { close(releaseFirst) }) }
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		call := calls.Add(1)
 		if call == 1 {
 			close(firstStarted)
@@ -2179,7 +2187,7 @@ func TestCachedPaginatedRequestRetriesAfterInFlightInvalidation(t *testing.T) {
 
 	client := &APIClient{
 		ProviderVersion: "test",
-		Client:          openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(server.URL)),
+		Client:          newTestClient(server),
 	}
 	pathParams := map[string]string{"project_id": "proj-1"}
 	load := func() (map[string]any, error) {

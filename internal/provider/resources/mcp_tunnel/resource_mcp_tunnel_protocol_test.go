@@ -22,8 +22,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
-	openai "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	provider "github.com/openai/terraform-provider-openai/internal/provider"
 	"github.com/openai/terraform-provider-openai/internal/provider/openaiapi"
 )
@@ -245,7 +245,7 @@ func tunnelResourceAndState(t *testing.T, baseURL string) (frameworkresource.Res
 	managed := newTunnelResource(t)
 	providerData := openaiapi.NewProviderData()
 	providerData.SetClient("admin", &openaiapi.APIClient{
-		Client: openai.NewClient(option.WithAPIKey(tunnelTestAdminKey), option.WithBaseURL(baseURL+"/v1")),
+		Client: openai.NewClient(option.WithAPIKey(tunnelTestAdminKey), option.WithUnsafeAllowHTTP(), option.WithBaseURL(baseURL+"/v1")),
 	})
 	var configured frameworkresource.ConfigureResponse
 	managed.(frameworkresource.ResourceWithConfigure).Configure(ctx, frameworkresource.ConfigureRequest{

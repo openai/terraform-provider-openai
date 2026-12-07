@@ -42,7 +42,7 @@ func writeReleaseFixtureArchive(t *testing.T, path string) {
 			{"SPDXID": "SPDXRef-provider", "name": name,
 				"versionInfo": "sha256:" + fmt.Sprintf("%x", sha256.Sum256(archive.Bytes())),
 				"supplier":    "NOASSERTION"},
-			{"name": "github.com/openai/openai-go/v3", "versionInfo": "v3.51.0", "licenseConcluded": "Apache-2.0"},
+			{"name": "github.com/openai/openai-go/v4", "versionInfo": "v4.3.0", "licenseConcluded": "Apache-2.0"},
 			{"name": "github.com/hashicorp/go-plugin", "versionInfo": "v1.7.0"},
 		},
 	}
@@ -58,7 +58,7 @@ func releaseFixtureExecutable(t *testing.T) []byte {
 
 	modules := "path\tgithub.com/openai/terraform-provider-openai\n" +
 		"mod\tgithub.com/openai/terraform-provider-openai\t(devel)\t\n" +
-		"dep\tgithub.com/openai/openai-go/v3\tv3.51.0\th1:fixture\n" +
+		"dep\tgithub.com/openai/openai-go/v4\tv4.3.0\th1:fixture\n" +
 		"dep\tgithub.com/hashicorp/go-plugin\tv1.7.0\th1:fixture\n"
 	modules = strings.Repeat("x", 16) + modules + strings.Repeat("x", 16)
 	info := make([]byte, 32)
