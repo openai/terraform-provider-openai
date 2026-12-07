@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.0](https://github.com/openai/terraform-provider-openai/compare/v1.9.0...v1.10.0) (2026-12-07)
+
+
+### Features
+
+* manage monthly spend limits on project API keys ([#185](https://github.com/openai/terraform-provider-openai/issues/185)) ([f6870be](https://github.com/openai/terraform-provider-openai/commit/f6870be94d885b73420eac0fd572f3aa54a5db88))
+
 ## [1.9.0](https://github.com/openai/terraform-provider-openai/compare/v1.8.1...v1.9.0) (2026-12-04)
 
 
