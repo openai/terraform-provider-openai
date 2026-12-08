@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0](https://github.com/openai/terraform-provider-openai/compare/v2.0.0...v2.1.0) (2026-12-08)
+
+
+### Features
+
+* discover and import existing projects with Terraform Search and resource identity ([#192](https://github.com/openai/terraform-provider-openai/issues/192)) ([baca5f3](https://github.com/openai/terraform-provider-openai/commit/baca5f31451cfc7606ce8cebf4d5215d940640fd))
+
 ## [2.0.0](https://github.com/openai/terraform-provider-openai/compare/v1.10.0...v2.0.0) (2026-12-08)
 
 
