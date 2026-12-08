@@ -79,7 +79,7 @@ jq -e \
     ) and
     any(
       .packages[]?;
-      .name == "github.com/openai/openai-go/v3" and
+      .name == "github.com/openai/openai-go/v4" and
       .licenseConcluded == "Apache-2.0"
     )
   ' \

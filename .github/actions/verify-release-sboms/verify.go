@@ -482,7 +482,7 @@ func verifyArchiveSPDX(path string, document []byte, archiveName string, archive
 			foundRoot = true
 		}
 		modules[entry.Name] = entry.Version
-		if entry.Name == "github.com/openai/openai-go/v3" && entry.License == "Apache-2.0" {
+		if entry.Name == "github.com/openai/openai-go/v4" && entry.License == "Apache-2.0" {
 			foundSDK = true
 		}
 	}

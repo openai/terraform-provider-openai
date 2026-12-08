@@ -15,7 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 	openaiapi "github.com/openai/terraform-provider-openai/internal/provider/openaiapi"
 )
 
@@ -755,7 +755,7 @@ func TestProviderIsolatesAudienceEndpointsAndHeaders(t *testing.T) {
 	for index, name := range endpointFields {
 		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			requests <- observedRequest{
-				name, request.URL.Path, request.Header.Get("Authorization"),
+				name, request.URL.Path, strings.Join(request.Header.Values("Authorization"), ","),
 				request.Header.Get("OpenAI-Organization"), request.Header.Get("OpenAI-Project"),
 				len(request.Header.Values("OpenAI-Organization")) > 0,
 				len(request.Header.Values("OpenAI-Project")) > 0,
@@ -788,8 +788,12 @@ func TestProviderIsolatesAudienceEndpointsAndHeaders(t *testing.T) {
 		attributes[test.field] = tftypes.NewValue(tftypes.String, "synthetic-"+test.audience)
 	}
 	response := configureProviderWithAttributeValues(t, "", false, attributes, map[string]string{
-		"OPENAI_ORG_ID":     "org-synthetic",
-		"OPENAI_PROJECT_ID": "proj-synthetic",
+		"OPENAI_BASE_URL":       endpointURLs[endpointFields[0]] + "/ambient",
+		"OPENAI_ADMIN_KEY":      "synthetic-ambient-admin",
+		"OPENAI_API_KEY":        "synthetic-ambient-project",
+		"OPENAI_CUSTOM_HEADERS": "Authorization: Bearer synthetic-ambient\nOpenAI-Organization: ambient\nOpenAI-Project: ambient",
+		"OPENAI_ORG_ID":         "org-synthetic",
+		"OPENAI_PROJECT_ID":     "proj-synthetic",
 	})
 	if response.Diagnostics.HasError() {
 		t.Fatalf("provider configuration failed: %v", response.Diagnostics)
