@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/openai/terraform-provider-openai/compare/v1.10.0...v2.0.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* Destroying `openai_project_model_permissions` now leaves the project policy in place. To restore defaults, remove the resource, run `terraform apply`, then call the [Delete project model permissions API](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/projects/subresources/model_permissions/methods/delete).
+
+### Bug Fixes
+
+* preserve project model permissions on destroy ([#190](https://github.com/openai/terraform-provider-openai/issues/190)) ([e728bc5](https://github.com/openai/terraform-provider-openai/commit/e728bc50151fd93523fcc419a7c534605545c024))
+
 ## [1.10.0](https://github.com/openai/terraform-provider-openai/compare/v1.9.0...v1.10.0) (2026-12-07)
 
 
