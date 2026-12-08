@@ -3,13 +3,13 @@
 page_title: "openai_project_model_permissions Resource - openai"
 subcategory: ""
 description: |-
-  Manage project model permissions.
+  Manage project model permissions.  Destroying this resource stops Terraform from managing model permissions and leaves the project's existing policy unchanged.  To restore default model permissions, remove this resource from your configuration, run terraform apply, and then call the Delete project model permissions API https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/projects/subresources/model_permissions/methods/delete.
   Authentication: Set the admin_api_key provider attribute or OPENAI_ADMIN_KEY environment variable for the admin API audience.
 ---
 
 # openai_project_model_permissions (Resource)
 
-Manage project model permissions.
+Manage project model permissions.  Destroying this resource stops Terraform from managing model permissions and leaves the project's existing policy unchanged.  To restore default model permissions, remove this resource from your configuration, run `terraform apply`, and then call the [Delete project model permissions API](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/projects/subresources/model_permissions/methods/delete).
 
 Authentication: Set the admin_api_key provider attribute or OPENAI_ADMIN_KEY environment variable for the admin API audience.
 
