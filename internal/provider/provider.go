@@ -328,6 +328,7 @@ func (p *OpenAIProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	}
 	resp.DataSourceData = providerData
 	resp.ResourceData = providerData
+	resp.ListResourceData = providerData
 }
 
 func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resource {
@@ -345,7 +346,6 @@ func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resour
 		resourcegrouprole.NewGroupRoleResource,
 		resourcerole.NewRoleResource,
 		resourceprojectrole.NewProjectRoleResource,
-		resourceproject.NewProjectResource,
 		resourceprojectspendalert.NewProjectSpendAlertResource,
 		resourceorganizationspendalert.NewOrganizationSpendAlertResource,
 		resourceprojectratelimit.NewProjectRateLimitResource,
@@ -368,6 +368,7 @@ func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resour
 		resourceorganizationprofile.NewOrganizationProfileResource,
 		resourceorganizationservicetiersettings.NewOrganizationServiceTierSettingsResource,
 		resourceorganizationapikeysettings.NewOrganizationApiKeySettingsResource,
+		resourceproject.NewProjectResource,
 		resourceprojectapikeyspendlimit.NewProjectApiKeySpendLimitResource,
 		resourceprojectmodelpermissions.NewProjectModelPermissionsResource,
 		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProviderResource,

@@ -2094,7 +2094,18 @@ func (c *APIClient) PaginatedRequest(ctx context.Context, method string, path st
 	return c.PaginatedRequestWithCursor(ctx, method, path, pathParams, queryParams, "after")
 }
 
-func (c *APIClient) PaginatedRequestWithCursor(ctx context.Context, method string, path string, pathParams map[string]string, queryParams map[string]string, cursorParam string) (responseData map[string]any, err error) {
+func (c *APIClient) PaginatedRequestWithCursor(ctx context.Context, method string, path string, pathParams map[string]string, queryParams map[string]string, cursorParam string) (map[string]any, error) {
+	return c.paginatedRequest(ctx, method, path, pathParams, queryParams, cursorParam, nil)
+}
+
+// VisitPages stops fetching as soon as the caller returns false. It shares the
+// cursor checks and response budget with reads without accumulating all pages.
+func (c *APIClient) VisitPages(ctx context.Context, path string, queryParams map[string]string, visit func([]any) bool) error {
+	_, err := c.paginatedRequest(ctx, http.MethodGet, path, nil, queryParams, "after", visit)
+	return err
+}
+
+func (c *APIClient) paginatedRequest(ctx context.Context, method string, path string, pathParams map[string]string, queryParams map[string]string, cursorParam string, visit func([]any) bool) (responseData map[string]any, err error) {
 	if method != http.MethodGet {
 		return c.Request(ctx, method, path, pathParams, queryParams, nil)
 	}
@@ -2128,7 +2139,7 @@ func (c *APIClient) PaginatedRequestWithCursor(ctx context.Context, method strin
 			return nil, err
 		}
 		observation.PageCount = page
-		if merged == nil {
+		if visit == nil && merged == nil {
 			merged = response
 		}
 		pageItemsValue, ok := response["data"]
@@ -2139,8 +2150,7 @@ func (c *APIClient) PaginatedRequestWithCursor(ctx context.Context, method strin
 		if !ok {
 			return nil, fmt.Errorf("pagination response field %q is not a list for %s", "data", path)
 		}
-		items = append(items, pageItems...)
-		observation.ItemCount = len(items)
+		observation.ItemCount += len(pageItems)
 		hasMoreValue, ok := response["has_more"]
 		if !ok {
 			return nil, fmt.Errorf("pagination response field %q is missing for %s", "has_more", path)
@@ -2148,6 +2158,13 @@ func (c *APIClient) PaginatedRequestWithCursor(ctx context.Context, method strin
 		hasMore, ok := hasMoreValue.(bool)
 		if !ok {
 			return nil, fmt.Errorf("pagination response field %q is not a bool for %s", "has_more", path)
+		}
+		if visit != nil {
+			if !visit(pageItems) || !hasMore {
+				return nil, nil
+			}
+		} else {
+			items = append(items, pageItems...)
 		}
 		cursor := ""
 		if cursorParam == "after" {
