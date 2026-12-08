@@ -332,6 +332,7 @@ func (p *OpenAIProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	}
 	resp.DataSourceData = providerData
 	resp.ResourceData = providerData
+	resp.ListResourceData = providerData
 }
 
 func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resource {
@@ -349,7 +350,6 @@ func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resour
 		resourcegrouprole.NewGroupRoleResource,
 		resourcerole.NewRoleResource,
 		resourceprojectrole.NewProjectRoleResource,
-		resourceproject.NewProjectResource,
 		resourceprojectspendalert.NewProjectSpendAlertResource,
 		resourceorganizationspendalert.NewOrganizationSpendAlertResource,
 		resourceprojectratelimit.NewProjectRateLimitResource,
@@ -361,7 +361,6 @@ func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resour
 		resourcecertificate.NewCertificateResource,
 		resourceorganizationdataretention.NewOrganizationDataRetentionResource,
 		resourceorganizationspendlimit.NewOrganizationSpendLimitResource,
-		resourceprojectmodelpermissions.NewProjectModelPermissionsResource,
 		resourceprojectservicetiersettings.NewProjectServiceTierSettingsResource,
 		resourceprojecthostedtoolpermissions.NewProjectHostedToolPermissionsResource,
 		resourceprojectdataretention.NewProjectDataRetentionResource,
@@ -373,7 +372,9 @@ func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resour
 		resourceorganizationprofile.NewOrganizationProfileResource,
 		resourceorganizationservicetiersettings.NewOrganizationServiceTierSettingsResource,
 		resourceorganizationapikeysettings.NewOrganizationApiKeySettingsResource,
+		resourceproject.NewProjectResource,
 		resourceprojectapikeyspendlimit.NewProjectApiKeySpendLimitResource,
+		resourceprojectmodelpermissions.NewProjectModelPermissionsResource,
 		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProviderResource,
 		resourceworkspaceworkloadidentityfederationrule.NewWorkspaceWorkloadIdentityFederationRuleResource,
 	}
@@ -411,7 +412,6 @@ func (p *OpenAIProvider) DataSources(ctx context.Context) []func() datasource.Da
 		resourcecertificate.NewCertificatesDataSource,
 		resourceorganizationdataretention.NewOrganizationDataRetentionDataSource,
 		resourceorganizationspendlimit.NewOrganizationSpendLimitDataSource,
-		resourceprojectmodelpermissions.NewProjectModelPermissionsDataSource,
 		resourceprojecthostedtoolpermissions.NewProjectHostedToolPermissionsDataSource,
 		resourceprojectdataretention.NewProjectDataRetentionDataSource,
 		resourceprojectspendlimit.NewProjectSpendLimitDataSource,
@@ -440,6 +440,7 @@ func (p *OpenAIProvider) DataSources(ctx context.Context) []func() datasource.Da
 		resourceorganizationservicetiersettings.NewOrganizationServiceTierSettingsDataSource,
 		resourceorganizationapikeysettings.NewOrganizationApiKeySettingsDataSource,
 		resourceprojectapikeyspendlimit.NewProjectApiKeySpendLimitDataSource,
+		resourceprojectmodelpermissions.NewProjectModelPermissionsDataSource,
 		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProviderDataSource,
 		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProvidersDataSource,
 		resourceworkspaceworkloadidentityfederationrule.NewWorkspaceWorkloadIdentityFederationRuleDataSource,
