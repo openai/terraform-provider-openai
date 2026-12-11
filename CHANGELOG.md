@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.0](https://github.com/openai/terraform-provider-openai/compare/v2.1.0...v2.2.0) (2026-12-11)
+
+
+### Features
+
+* manage organization and project text watermarking settings ([#194](https://github.com/openai/terraform-provider-openai/issues/194)) ([c5c848d](https://github.com/openai/terraform-provider-openai/commit/c5c848dde2566306a65bac70e94c1aede5107820))
+
 ## [2.1.0](https://github.com/openai/terraform-provider-openai/compare/v2.0.0...v2.1.0) (2026-12-08)
 
 
