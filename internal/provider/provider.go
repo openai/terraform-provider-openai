@@ -30,6 +30,7 @@ import (
 	resourceorganizationservicetiersettings "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_service_tier_settings"
 	resourceorganizationspendalert "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_spend_alert"
 	resourceorganizationspendlimit "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_spend_limit"
+	resourceorganizationtextwatermarking "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_text_watermarking"
 	resourceorganizationuser "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_user"
 	resourceproject "github.com/openai/terraform-provider-openai/internal/provider/resources/project"
 	resourceprojectapikeyspendlimit "github.com/openai/terraform-provider-openai/internal/provider/resources/project_api_key_spend_limit"
@@ -46,6 +47,7 @@ import (
 	resourceprojectservicetiersettings "github.com/openai/terraform-provider-openai/internal/provider/resources/project_service_tier_settings"
 	resourceprojectspendalert "github.com/openai/terraform-provider-openai/internal/provider/resources/project_spend_alert"
 	resourceprojectspendlimit "github.com/openai/terraform-provider-openai/internal/provider/resources/project_spend_limit"
+	resourceprojecttextwatermarking "github.com/openai/terraform-provider-openai/internal/provider/resources/project_text_watermarking"
 	resourceprojectuser "github.com/openai/terraform-provider-openai/internal/provider/resources/project_user"
 	resourceprojectuserrole "github.com/openai/terraform-provider-openai/internal/provider/resources/project_user_role"
 	resourcerole "github.com/openai/terraform-provider-openai/internal/provider/resources/role"
@@ -375,6 +377,8 @@ func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resour
 		resourceproject.NewProjectResource,
 		resourceprojectapikeyspendlimit.NewProjectApiKeySpendLimitResource,
 		resourceprojectmodelpermissions.NewProjectModelPermissionsResource,
+		resourceorganizationtextwatermarking.NewOrganizationTextWatermarkingResource,
+		resourceprojecttextwatermarking.NewProjectTextWatermarkingResource,
 		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProviderResource,
 		resourceworkspaceworkloadidentityfederationrule.NewWorkspaceWorkloadIdentityFederationRuleResource,
 	}
@@ -441,6 +445,8 @@ func (p *OpenAIProvider) DataSources(ctx context.Context) []func() datasource.Da
 		resourceorganizationapikeysettings.NewOrganizationApiKeySettingsDataSource,
 		resourceprojectapikeyspendlimit.NewProjectApiKeySpendLimitDataSource,
 		resourceprojectmodelpermissions.NewProjectModelPermissionsDataSource,
+		resourceorganizationtextwatermarking.NewOrganizationTextWatermarkingDataSource,
+		resourceprojecttextwatermarking.NewProjectTextWatermarkingDataSource,
 		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProviderDataSource,
 		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProvidersDataSource,
 		resourceworkspaceworkloadidentityfederationrule.NewWorkspaceWorkloadIdentityFederationRuleDataSource,
