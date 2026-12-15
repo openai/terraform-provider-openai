@@ -41,7 +41,7 @@ registry ([main.go](../../main.go#L16-L24),
 
 | Deployment or workflow | Resource or capability | Configuration and precedence | Safe effective value or location | Readers, writers, or recipients | Enforcing control | Evidence or unknowns |
 | --- | --- | --- | --- | --- | --- | --- |
-| Normal provider execution | Audience-specific credentials and request destination | Each explicit credential overrides its corresponding environment variable. `base_url`, `workspace_base_url`, and `tenant_base_url` select the respective endpoints. Ambient project, workspace, and tenant credentials are used only with their default origins. | Credential values are secret. Workspace requests default to `https://api.chatgpt.com/v1`; other audiences default to `https://api.openai.com/v1`. | The matching audience client and configured API origin. | All four credentials are schema-sensitive; resources select one audience without fallback. Custom origins require explicit project, workspace, or tenant credentials. URL validation rejects embedded credentials and non-loopback plaintext HTTP; redirects stay on the configured origin. A lower-trust config author must not control an endpoint paired with a separately injected Admin API key or explicit credential. | [internal/provider/provider.go](../../internal/provider/provider.go), [internal/provider/provider_security.go](../../internal/provider/provider_security.go) |
+| Normal provider execution | Audience-specific credentials and request destination | Each explicit credential overrides its corresponding environment variable. `base_url`, `workspace_base_url`, and `tenant_base_url` select the respective endpoints. Ambient project, workspace, and tenant credentials are used only with their default origins. | Credential values are secret. Workspace requests default to `https://api.chatgpt.com/v1`; other audiences default to `https://api.openai.com/v1`. | The matching audience client and configured API origin. | All four credentials are schema-sensitive; resources select one audience without fallback. Custom origins require explicit project, workspace, or tenant credentials. URL validation rejects embedded credentials and non-loopback plaintext HTTP; redirects stay on the configured origin. Operators must restrict who can run Terraform with credentials and which inputs can select the destination. | [internal/provider/provider.go](../../internal/provider/provider.go), [internal/provider/provider_security.go](../../internal/provider/provider_security.go) |
 | Terraform state and plans | Organization/project resource state, webhook signing secrets, certificate-related fields, and raw `response_json` on data sources | Terraform configuration, remote API responses, and Terraform backend policy. | Caller-managed Terraform state and plan storage; no repository-owned backend is configured here. Webhook signing secrets are returned only on creation and remain in state; raw response JSON can contain API-returned fields beyond modeled attributes. Both must be treated as confidential. | Terraform operator and backend-authorized readers. | `Sensitive: true` limits normal display for sensitive schema fields but does not remove values from state or plans. Webhook reads and updates preserve the create-time secret, while import cannot recover it; raw `response_json` is intentionally persisted by data sources. | [internal/provider/resources/webhook_endpoint/resource_webhook_endpoint.go](../../internal/provider/resources/webhook_endpoint/resource_webhook_endpoint.go#L116-L126), [internal/provider/openaiapi/client.go](../../internal/provider/openaiapi/client.go#L1450-L1456), [internal/provider/resources/certificate/data_source_certificate.go](../../internal/provider/resources/certificate/data_source_certificate.go#L92-L98), [CONTRIBUTING.md](../../CONTRIBUTING.md#L85-L93); backend controls are external. |
 | Ordinary pull-request CI | Execution of checked-in build, test, generation, and verification code | Workflow checked out at the proposed revision. | Ephemeral GitHub Actions runner. | PR code can execute in that runner; repository permission is read-only. | Workflow-level `contents: read`; no protected release credentials are declared in this workflow. | [.github/workflows/ci.yml](../../.github/workflows/ci.yml#L13-L15), [.github/workflows/ci.yml](../../.github/workflows/ci.yml#L43-L162) |
 | Release-please on main | GitHub App token for release PRs, tags, and draft releases | Push to `main`, then protected `release` environment. | Token derived from `OPENAI_SDKS_APP_PRIVATE_KEY`; literal secret is never repository data. | release-please action receives contents and pull-request write authority. | Empty workflow default permissions; token created only in the `release` environment with explicit scopes. | [.github/workflows/release-please.yml](../../.github/workflows/release-please.yml#L3-L32) |
@@ -98,13 +98,13 @@ registry ([main.go](../../main.go#L16-L24),
 - A Terraform operator holding an API key or workspace admin personal access token can
   intentionally configure the provider and request operations authorized for
   that credential audience. That authority is not a provider bypass.
-- A Terraform configuration, state, or import author can supply attribute
-  values, identifiers, and a configured HTTPS endpoint, but cannot change fixed
-  checked-in route templates or grant themselves API authorization. If that
-  author is less trusted than the runtime that independently injects
-  `OPENAI_ADMIN_KEY` or supplies an explicit credential attribute, forwarding
-  that key to the author's selected endpoint is a real credential boundary.
-  Ambient project, workspace, and tenant keys alone do not authorize custom origins.
+- Treat Terraform configuration as executable code. Anyone who can run
+  arbitrary configuration during `plan` or `apply` must be trusted with the
+  credentials available to that run. Proposing a change alone does not imply
+  that access. See [HashiCorp's security model](https://developer.hashicorp.com/terraform/cloud-docs/architectural-details/security-model).
+- Someone who can supply a variable, state value, or import ID may have much
+  less authority. Check which values they can control and whether the provider
+  lets them reach credentials or operations they could not otherwise access.
 - The configured API/network peer can supply responses, redirects, status codes,
   and retry metadata, but should not redirect the credential across origins or
   force unbounded parsing.
@@ -143,20 +143,21 @@ reach credentials or authority reserved for protected CI/release workflows.
    resource fails configuration when its own audience credential is missing;
    one audience never substitutes for another
    ([internal/provider/provider.go](../../internal/provider/provider.go#L106-L177)).
-2. **Provider to API origin.** A custom endpoint is intentional only when the
-   same trusted authority selects the destination and supplies or authorizes
-   the applicable credential. If a lower-trust Terraform config author selects
-   `base_url` while a separate runtime injects `OPENAI_ADMIN_KEY` or supplies an
-   explicit credential attribute, credential forwarding is a real boundary.
-   Ambient project and tenant keys are bound to `https://api.openai.com/v1`;
-   the ambient workspace key is bound to `https://api.chatgpt.com/v1`. Custom
-   origins require the corresponding credential attribute to be configured
-   explicitly. Every endpoint must be an
-   absolute HTTP(S) URL without
-   embedded credentials; plaintext is loopback-only, and redirects cannot cross
-   the configured origin or exceed ten hops
-   ([internal/provider/provider_security.go](../../internal/provider/provider_security.go#L19-L52),
-   [internal/provider/provider_security.go](../../internal/provider/provider_security.go#L98-L117)).
+2. **Provider to API origin.** Trusted configuration can select a custom
+   `base_url` for the Admin key, including when the runner supplies
+   `OPENAI_ADMIN_KEY`. This alone grants the author no new access. Investigate
+   whether someone who cannot run arbitrary configuration can still choose the
+   destination, for example through an unrestricted input variable.
+   The provider restricts project and tenant keys from the environment to
+   `https://api.openai.com/v1` and workspace keys from the environment to
+   `https://api.chatgpt.com/v1`. Those three audiences require explicit
+   credentials for custom origins. Endpoints must be absolute HTTP(S) URLs
+   without embedded credentials. Plaintext HTTP is limited to localhost and
+   loopback addresses. Redirects must stay on the configured origin and cannot
+   exceed ten hops
+   ([internal/provider/provider.go](../../internal/provider/provider.go#L274-L297),
+   [internal/provider/provider_security.go](../../internal/provider/provider_security.go#L19-L52),
+   [internal/provider/provider_security.go](../../internal/provider/provider_security.go#L98-L122)).
 3. **Identifiers to URL paths.** Independently mutable IDs must not alter
    route structure. Empty and dot-segment values are rejected, unresolved
    placeholders fail, and values are path-escaped
@@ -226,7 +227,7 @@ These are review hypotheses and calibration examples, not confirmed findings.
 
 | Priority | Scenario and capability gain | Prerequisites | Impact | Existing controls | Mitigation | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| High | A lower-trust redirect, endpoint confusion, or Terraform configuration sends an independently injected credential to an unintended origin. | Attacker influences redirect metadata or endpoint parsing, or controls `base_url` while a separate trusted runtime supplies `OPENAI_ADMIN_KEY` or an explicitly configured credential attribute. | Credential disclosure and the associated organization- or project-level API authority. | URL validation rejects userinfo/non-loopback HTTP; redirects stay on the canonical configured origin and are capped; `OPENAI_API_KEY` is bound to the default OpenAI origin; resources select an explicit credential audience without fallback. These controls cannot establish whether the config author is trusted to pair an explicit credential with a destination. | Preserve audience isolation, ambient project-key origin binding, origin canonicalization, redirect checks, redacted errors, and deployment-level alignment between endpoint selection and explicitly configured credential authority. | [internal/provider/provider.go](../../internal/provider/provider.go#L113-L181), [internal/provider/provider_security.go](../../internal/provider/provider_security.go#L19-L52), [internal/provider/provider_security.go](../../internal/provider/provider_security.go#L77-L121), [internal/provider/openaiapi/client.go](../../internal/provider/openaiapi/client.go#L530-L549) |
+| High | The provider sends a credential to an unauthorized origin. | An actor without access to the credential controls an endpoint input independently of the Terraform code, exploits a URL parsing error, or redirects a request across origins. | The recipient can use the credential with its associated API permissions. | The provider validates URLs, restricts redirects to the configured origin, and isolates credential audiences. | Trace who controls the destination and what access they gain. Preserve origin checks, credential isolation, and redacted errors. | [Provider configuration](../../internal/provider/provider.go#L244-L297), [origin and redirect checks](../../internal/provider/provider_security.go#L77-L122) |
 | High | Proposed PR code reaches protected release credentials or publication authority from ordinary CI. | Workflow change, token scope change, or environment exposure bridges normal PR execution to protected authority. | Signing-key theft or unauthorized artifact publication. | Ordinary CI is read-only; release and publish are separate protected workflows/environments. | Preserve least privilege, environment separation, pinned actions, and review changes to workflows as security-sensitive. | [.github/workflows/ci.yml](../../.github/workflows/ci.yml#L13-L15), [.github/workflows/release-please.yml](../../.github/workflows/release-please.yml#L8-L26), [.github/workflows/release.yml](../../.github/workflows/release.yml#L26-L33) |
 | High | Unverified runner state, downloaded tools, dependencies, or SBOM output contaminates a signed release. | Attacker controls a mutable release input after review but before signing. | Malicious or misdescribed signed provider artifacts. | Pinned tool digests, clean module/build caches, `go mod verify`, sanitized Go/Git environment, SBOM verification, signed checksums, and attestations. | Keep verification before credential import/signing and fail closed on drift. | [.github/actions/setup-release-tools/install.sh](../../.github/actions/setup-release-tools/install.sh#L28-L57), [.github/actions/verify-release-dependencies/action.yml](../../.github/actions/verify-release-dependencies/action.yml#L7-L22), [.github/workflows/release.yml](../../.github/workflows/release.yml#L44-L109) |
 | Medium | Crafted config, state, or import identifiers alter an API route or address another resource. | Lower-trust identifier reaches path construction. | Wrong-resource read or mutation under the operator's credential. | Empty/dot segments are rejected and path components are escaped. | Preserve validators and import parsing for every identifier-bearing resource. | [internal/provider/openaiapi/client.go](../../internal/provider/openaiapi/client.go#L410-L435), [internal/provider/resources/project_service_account/resource_project_service_account.go](../../internal/provider/resources/project_service_account/resource_project_service_account.go#L247-L263) |
