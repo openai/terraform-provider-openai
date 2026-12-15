@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.0](https://github.com/openai/terraform-provider-openai/compare/v2.2.0...v2.3.0) (2026-12-15)
+
+
+### Features
+
+* manage ChatGPT workspace policies and look up workspace groups ([#197](https://github.com/openai/terraform-provider-openai/issues/197)) ([7cc6e76](https://github.com/openai/terraform-provider-openai/commit/7cc6e76757db0aaecc2017d30786c1f36cd15b3a))
+
 ## [2.2.0](https://github.com/openai/terraform-provider-openai/compare/v2.1.0...v2.2.0) (2026-12-11)
 
 
