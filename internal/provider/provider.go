@@ -57,6 +57,8 @@ import (
 	resourcewebhookendpoint "github.com/openai/terraform-provider-openai/internal/provider/resources/webhook_endpoint"
 	resourceworkloadidentityfederationrule "github.com/openai/terraform-provider-openai/internal/provider/resources/workload_identity_federation_rule"
 	resourceworkloadidentityprovider "github.com/openai/terraform-provider-openai/internal/provider/resources/workload_identity_provider"
+	resourceworkspaceglobalpolicy "github.com/openai/terraform-provider-openai/internal/provider/resources/workspace_global_policy"
+	resourceworkspacegroup "github.com/openai/terraform-provider-openai/internal/provider/resources/workspace_group"
 	resourceworkspaceworkloadidentityfederationrule "github.com/openai/terraform-provider-openai/internal/provider/resources/workspace_workload_identity_federation_rule"
 	resourceworkspaceworkloadidentityprovider "github.com/openai/terraform-provider-openai/internal/provider/resources/workspace_workload_identity_provider"
 )
@@ -68,15 +70,16 @@ type OpenAIProvider struct {
 }
 
 type OpenAIProviderModel struct {
-	AdminAPIKey          types.String `tfsdk:"admin_api_key"`
-	APIKey               types.String `tfsdk:"api_key"`
-	WorkspaceAdminAPIKey types.String `tfsdk:"workspace_admin_api_key"`
-	TenantAdminAPIKey    types.String `tfsdk:"tenant_admin_api_key"`
-	BaseURL              types.String `tfsdk:"base_url"`
-	WorkspaceBaseURL     types.String `tfsdk:"workspace_base_url"`
-	TenantBaseURL        types.String `tfsdk:"tenant_base_url"`
-	Organization         types.String `tfsdk:"organization"`
-	Project              types.String `tfsdk:"project"`
+	AdminAPIKey                   types.String `tfsdk:"admin_api_key"`
+	APIKey                        types.String `tfsdk:"api_key"`
+	WorkspaceAdminAPIKey          types.String `tfsdk:"workspace_admin_api_key"`
+	TenantAdminAPIKey             types.String `tfsdk:"tenant_admin_api_key"`
+	WorkspaceRequiredScimGroupIDs types.Set    `tfsdk:"workspace_required_scim_group_ids"`
+	BaseURL                       types.String `tfsdk:"base_url"`
+	WorkspaceBaseURL              types.String `tfsdk:"workspace_base_url"`
+	TenantBaseURL                 types.String `tfsdk:"tenant_base_url"`
+	Organization                  types.String `tfsdk:"organization"`
+	Project                       types.String `tfsdk:"project"`
 }
 
 func (p *OpenAIProvider) Metadata(ctx context.Context, req provider.MetadataRequest, resp *provider.MetadataResponse) {
@@ -86,7 +89,7 @@ func (p *OpenAIProvider) Metadata(ctx context.Context, req provider.MetadataRequ
 
 func (p *OpenAIProvider) Schema(ctx context.Context, req provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Terraform provider for OpenAI API Platform administration, beta project webhooks, and beta workspace and tenant workload identity federation.",
+		MarkdownDescription: "Terraform provider for OpenAI API Platform administration, beta project webhooks, beta workspace and tenant workload identity federation, and ChatGPT workspace policy (preview).",
 		Attributes: map[string]schema.Attribute{
 			"admin_api_key": schema.StringAttribute{
 				MarkdownDescription: "Deprecated for configuration: admin API key used for organization administration requests. Omit this attribute and provide OPENAI_ADMIN_KEY in the Terraform process environment for both plan and apply. Terraform may save explicitly configured credentials in a plan, even when marked sensitive. Existing configurations remain supported during migration.",
@@ -108,6 +111,13 @@ func (p *OpenAIProvider) Schema(ctx context.Context, req provider.SchemaRequest,
 			},
 			"tenant_admin_api_key": schema.StringAttribute{
 				MarkdownDescription: "Tenant admin API key. Prefer OPENAI_TENANT_ADMIN_KEY in the Terraform process environment for plan and apply. Explicit credentials can be saved in plans even when marked sensitive. A custom tenant_base_url requires an explicitly configured key.",
+				Required:            false,
+				Optional:            true,
+				Sensitive:           true,
+			},
+			"workspace_required_scim_group_ids": schema.SetAttribute{
+				ElementType:         types.StringType,
+				MarkdownDescription: "Require these groups to be SCIM-managed before each workspace policy write. Use one provider alias per workspace.",
 				Required:            false,
 				Optional:            true,
 				Sensitive:           true,
@@ -198,6 +208,13 @@ func (p *OpenAIProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	} else if value, ok := os.LookupEnv("OPENAI_TENANT_ADMIN_KEY"); ok {
 		clientConfig.TenantAdminAPIKey = value
 		credentialTenantAdminAPIKeyFromEnvironment = strings.TrimSpace(value) != ""
+	}
+
+	if !data.WorkspaceRequiredScimGroupIDs.IsNull() {
+		if data.WorkspaceRequiredScimGroupIDs.IsUnknown() || data.WorkspaceRequiredScimGroupIDs.ElementsAs(ctx, &clientConfig.WorkspaceRequiredScimGroupIDs, false).HasError() {
+			resp.Diagnostics.AddError("Unknown SCIM guard", "Supply known group IDs in workspace_required_scim_group_ids.")
+			return
+		}
 	}
 
 	if !data.BaseURL.IsNull() && !data.BaseURL.IsUnknown() {
@@ -332,6 +349,9 @@ func (p *OpenAIProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	if apiKey := strings.TrimSpace(clientConfig.TenantAdminAPIKey); apiKey != "" {
 		providerData.SetClient("tenant", newAPIClient(apiKey, apiEndpointTenantBaseURL, false))
 	}
+	if ws, ok := providerData.Client("workspace"); ok {
+		ws.WorkspaceRequiredScimGroupIDs = clientConfig.WorkspaceRequiredScimGroupIDs
+	}
 	resp.DataSourceData = providerData
 	resp.ResourceData = providerData
 	resp.ListResourceData = providerData
@@ -381,6 +401,7 @@ func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resour
 		resourceprojecttextwatermarking.NewProjectTextWatermarkingResource,
 		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProviderResource,
 		resourceworkspaceworkloadidentityfederationrule.NewWorkspaceWorkloadIdentityFederationRuleResource,
+		resourceworkspaceglobalpolicy.NewWorkspaceGlobalPolicyResource,
 	}
 }
 
@@ -451,6 +472,7 @@ func (p *OpenAIProvider) DataSources(ctx context.Context) []func() datasource.Da
 		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProvidersDataSource,
 		resourceworkspaceworkloadidentityfederationrule.NewWorkspaceWorkloadIdentityFederationRuleDataSource,
 		resourceworkspaceworkloadidentityfederationrule.NewWorkspaceWorkloadIdentityFederationRulesDataSource,
+		resourceworkspacegroup.NewWorkspaceGroupDataSource,
 	}
 }
 

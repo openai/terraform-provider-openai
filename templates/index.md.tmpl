@@ -25,6 +25,7 @@ The provider accepts a separate credential for each API audience:
 | Beta project webhook resources and data sources | `api_key` | `OPENAI_API_KEY` | Project API key with `api.webhooks.read`; full lifecycle management also requires `api.webhooks.write` and project-owner authority |
 | Beta tenant workload identity resources and data sources | `tenant_admin_api_key` | `OPENAI_TENANT_ADMIN_KEY` | Tenant Admin API key with `tenant.workload_identity.read`; resources also require `tenant.workload_identity.write` |
 | Beta workspace workload identity resources and data sources | `workspace_admin_api_key` | `OPENAI_WORKSPACE_ADMIN_KEY` | Workspace admin personal access token with `chatgpt.workspace.workload_identity.write` |
+| ChatGPT workspace policy and group lookup (preview) | `workspace_admin_api_key` | `OPENAI_WORKSPACE_ADMIN_KEY` | Workspace Admin API key. Policy reads and evaluation require `chatgpt.enterprise.codex_policy.read`; updates also require `chatgpt.enterprise.codex_policy.write`. Group lookups require `chatgpt.enterprise.directory.read`. |
 
 Set the credentials for the resources in your configuration:
 
@@ -32,8 +33,11 @@ Set the credentials for the resources in your configuration:
 export OPENAI_ADMIN_KEY="<your-admin-api-key>"
 export OPENAI_API_KEY="<your-project-api-key>"
 export OPENAI_TENANT_ADMIN_KEY="<your-tenant-admin-api-key>"
-export OPENAI_WORKSPACE_ADMIN_KEY="<your-workspace-admin-personal-access-token>"
+export OPENAI_WORKSPACE_ADMIN_KEY="<credential-for-your-workspace-operation>"
 ```
+
+The personal access token for configuring federation cannot manage Global policy.
+Use separate runs or provider aliases with distinct ephemeral credentials.
 
 Inject credentials through the runtime environment for both planning and applying,
 including separate workers that apply saved plans. Do not use Terraform input
@@ -87,6 +91,69 @@ Workspace operations use `https://api.chatgpt.com/v1`. Set `workspace_base_url`
 to override it. `OPENAI_WORKSPACE_ADMIN_KEY` is limited to the default origin;
 for a custom origin, explicitly set `workspace_admin_api_key`. Workspace
 requests do not send Platform organization or project headers.
+
+### ChatGPT workspace policy (preview)
+
+Import `openai_workspace_global_policy` as `UUID/environments` and set
+`include_environments = true`. Use one resource for the full ordered stack,
+including Global documents and all visible overrides. Put Work settings in a layer's
+`environments` list with `environment_type = "cloud"` and `cloud_type = "work"`.
+Set `manage_layers = true` to edit. Plan and apply check the stack before
+and after read-only evaluation. Apply sends the original revision with the
+update and never retries a write. A concurrent edit requires a new plan.
+
+If you previously imported a bare UUID, remove only that resource from
+Terraform state, set `include_environments = true` and reimport it as
+`UUID/environments`. Review all imported layers before editing. Removing
+the resource from state leaves the workspace policy intact.
+
+For example, insert this layer before the default in `layers`. A match
+stops evaluation before later layers. Terraform tracks the assigned ID by
+`key`, so moving or renaming the layer doesn't replace it. Keep imported
+layers in the list by `id`. Keep the Global default and imported Cloud
+fallbacks. Confirm other removals by ID in `remove_layer_ids`.
+
+```hcl
+{
+  key                   = "pilot"
+  name                  = "Pilot"
+  group_ids             = [data.openai_workspace_group.pilot.id]
+  is_default            = false
+  stop_after_this_layer = true
+  config_json_wo        = jsonencode({ web_search = "cached" })
+  requirements_json_wo  = jsonencode({ allowed_web_search_modes = ["cached"] })
+}
+```
+
+For exact TOML bytes, pair `filebase64` with `filesha256`. For HCL, use
+`jsonencode` and omit the digest. The object defines the entire document
+unless you also supply a TOML file as its base. For example, these attributes
+replace the file's entire `features` table and keep its other top-level fields:
+
+```hcl
+requirements_toml_base64_wo = filebase64("${path.module}/work.toml")
+requirements_json_wo        = jsonencode({ features = { browser_use = false } })
+```
+
+HCL never merges with the live policy. Use file-only input to remove saved
+fields or shorten a list. Write-only inputs require Terraform 1.11+.
+Saved plans can contain literal source; use ephemeral variables for private values.
+
+Edit `group_ids`, `role_ids` and `user_ids` to change who matches a layer.
+Any ID within a list can match, but every populated list must match.
+These selectors do not change membership or grant roles.
+The `openai_workspace_group` data source reads group metadata without listing members.
+
+Evaluation stops the update if the API warns about missing targets. The policy
+revision does not lock the directory: if a target disappears during the write,
+the API can save a partial audience. Terraform reports an unconfirmed save
+instead of retrying. Refresh the policy and review a new plan before continuing.
+
+Set `workspace_required_scim_group_ids` on the provider for groups that must
+remain SCIM-managed. This requires `chatgpt.enterprise.directory.read`. The
+provider checks every listed group at plan and again before each policy
+write, even on a targeted apply. The checks and the write are separate
+requests, so group ownership can still change between them.
 
 ### Webhook lifecycle limitations
 
