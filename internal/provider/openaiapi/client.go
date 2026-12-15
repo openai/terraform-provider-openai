@@ -31,19 +31,20 @@ import (
 )
 
 type APIClient struct {
-	AdminAPIKey          string
-	APIKey               string
-	WorkspaceAdminAPIKey string
-	TenantAdminAPIKey    string
-	BaseURL              string
-	WorkspaceBaseURL     string
-	TenantBaseURL        string
-	Organization         string
-	Project              string
-	ProviderVersion      string
-	Client               openai.Client
-	responseCache        responseCache
-	retryAfterCooldown   retryAfterCooldown
+	AdminAPIKey                   string
+	APIKey                        string
+	WorkspaceAdminAPIKey          string
+	TenantAdminAPIKey             string
+	WorkspaceRequiredScimGroupIDs []string
+	BaseURL                       string
+	WorkspaceBaseURL              string
+	TenantBaseURL                 string
+	Organization                  string
+	Project                       string
+	ProviderVersion               string
+	Client                        openai.Client
+	responseCache                 responseCache
+	retryAfterCooldown            retryAfterCooldown
 
 	// The following fields are test hooks. Provider operation uses the bounded
 	// defaults below.

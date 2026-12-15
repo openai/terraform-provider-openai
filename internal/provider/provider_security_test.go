@@ -58,9 +58,9 @@ func configureProviderWithAttributeValues(t *testing.T, baseURL string, explicit
 
 	attributeTypes := make(map[string]tftypes.Type, len(schemaResponse.Schema.Attributes))
 	attributeValues := make(map[string]tftypes.Value, len(schemaResponse.Schema.Attributes))
-	for name := range schemaResponse.Schema.Attributes {
-		attributeTypes[name] = tftypes.String
-		attributeValues[name] = tftypes.NewValue(tftypes.String, nil)
+	for name, attribute := range schemaResponse.Schema.Attributes {
+		attributeTypes[name] = attribute.GetType().TerraformType(ctx)
+		attributeValues[name] = tftypes.NewValue(attributeTypes[name], nil)
 	}
 	for name, value := range attributeOverrides {
 		attributeValues[name] = value
