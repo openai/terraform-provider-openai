@@ -4,14 +4,15 @@ The OpenAI Terraform provider manages resources across four API audiences:
 
 - The [OpenAI Administration API](https://developers.openai.com/api/reference/administration/overview)
   for organization resources such as projects, users, groups, roles, service
-  accounts, certificates, rate limits, and spend alerts.
+  accounts, certificates, rate limits, spend alerts, and webhook endpoints.
 - The project-scoped webhook API for webhook endpoints and event-type discovery.
 - The workspace API for Codex workload identity providers and federation rules.
 - The tenant API for shared workload identity providers and rules that target
   ChatGPT workspaces or API organizations.
 
 Webhook management is **beta**. Its API and Terraform schema may change before
-general availability. Organization-level webhook management is not supported.
+general availability. Use an Admin API key for organization webhooks and a
+project key for project webhooks.
 Workspace and tenant workload identity management are also **beta**. See the
 [workload identity guide](docs/guides/workload-identity.md) for credentials,
 examples, and the choice of resource scope.
@@ -28,6 +29,7 @@ and its Kubernetes deployment example.
 | Terraform operations | Provider attribute | Environment variable | Credential |
 | --- | --- | --- | --- |
 | Organization administration, including every `openai_project*` resource and data source | `admin_api_key` | `OPENAI_ADMIN_KEY` | [OpenAI Admin API key](https://platform.openai.com/settings/organization/admin-keys) |
+| Beta organization webhook resources and data sources | `admin_api_key` | `OPENAI_ADMIN_KEY` | Admin API key with `api.organization.webhooks.read` for reads and `api.organization.webhooks.write` for mutations |
 | Beta project webhook resources and data sources | `api_key` | `OPENAI_API_KEY` | Project API key with `api.webhooks.read`; mutations also require `api.webhooks.write` and project-owner authority |
 | Workspace workload identity providers and federation rules | `workspace_admin_api_key` | `OPENAI_WORKSPACE_ADMIN_KEY` | Workspace admin personal access token with `chatgpt.workspace.workload_identity.write` |
 | Tenant workload identity providers and federation rules | `tenant_admin_api_key` | `OPENAI_TENANT_ADMIN_KEY` | Tenant admin API key with `tenant.workload_identity.read`; mutations also require `tenant.workload_identity.write` |
@@ -81,7 +83,22 @@ plan. To migrate, remove the Admin key variable and provider assignment, and use
 sensitive input is also an option; see [provider configuration](docs/index.md).
 The environment-only example above continues to work with Terraform 1.0.
 
-A webhook-only configuration does not require an Admin API key:
+To manage [organization webhooks](docs/resources/organization_webhook_endpoint.md),
+set `OPENAI_ADMIN_KEY` and replace the example URL with your HTTPS receiver.
+Use [organization webhook event types](docs/data-sources/organization_webhook_event_types.md)
+to find the events available to the organization.
+
+```terraform
+provider "openai" {}
+
+resource "openai_organization_webhook_endpoint" "warnings" {
+  name        = "safety-warnings"
+  url         = "https://example.com/openai/organization/webhooks"
+  event_types = ["safety.warning_issued"]
+}
+```
+
+To manage only project webhooks, set `OPENAI_API_KEY`. No Admin API key is required.
 
 ```terraform
 provider "openai" {}
