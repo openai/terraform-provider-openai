@@ -32,6 +32,7 @@ import (
 	resourceorganizationspendlimit "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_spend_limit"
 	resourceorganizationtextwatermarking "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_text_watermarking"
 	resourceorganizationuser "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_user"
+	resourceorganizationwebhookendpoint "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_webhook_endpoint"
 	resourceproject "github.com/openai/terraform-provider-openai/internal/provider/resources/project"
 	resourceprojectapikeyspendlimit "github.com/openai/terraform-provider-openai/internal/provider/resources/project_api_key_spend_limit"
 	resourceprojectcertificates "github.com/openai/terraform-provider-openai/internal/provider/resources/project_certificates"
@@ -89,7 +90,7 @@ func (p *OpenAIProvider) Metadata(ctx context.Context, req provider.MetadataRequ
 
 func (p *OpenAIProvider) Schema(ctx context.Context, req provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Terraform provider for OpenAI API Platform administration, beta project webhooks, beta workspace and tenant workload identity federation, and ChatGPT workspace policy (preview).",
+		MarkdownDescription: "Terraform provider for OpenAI API Platform administration, beta project and organization webhooks, beta workspace and tenant workload identity federation, and ChatGPT workspace policy (preview).",
 		Attributes: map[string]schema.Attribute{
 			"admin_api_key": schema.StringAttribute{
 				MarkdownDescription: "Deprecated for configuration: admin API key used for organization administration requests. Omit this attribute and provide OPENAI_ADMIN_KEY in the Terraform process environment for both plan and apply. Terraform may save explicitly configured credentials in a plan, even when marked sensitive. Existing configurations remain supported during migration.",
@@ -98,7 +99,7 @@ func (p *OpenAIProvider) Schema(ctx context.Context, req provider.SchemaRequest,
 				Sensitive:           true,
 			},
 			"api_key": schema.StringAttribute{
-				MarkdownDescription: "Project API key used for project-scoped requests such as webhook management.",
+				MarkdownDescription: "Project API key used for project-scoped requests such as project webhook management.",
 				Required:            false,
 				Optional:            true,
 				Sensitive:           true,
@@ -389,6 +390,7 @@ func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resour
 		resourceprojectspendlimit.NewProjectSpendLimitResource,
 		resourcetenantworkloadidentityprovider.NewTenantWorkloadIdentityProviderResource,
 		resourcetenantworkloadidentityfederationrule.NewTenantWorkloadIdentityFederationRuleResource,
+		resourceorganizationwebhookendpoint.NewOrganizationWebhookEndpointResource,
 		resourceorganizationhealthalertrule.NewOrganizationHealthAlertRuleResource,
 		resourceprojecthealthalertrule.NewProjectHealthAlertRuleResource,
 		resourceorganizationprofile.NewOrganizationProfileResource,
@@ -459,6 +461,9 @@ func (p *OpenAIProvider) DataSources(ctx context.Context) []func() datasource.Da
 		resourcetenantworkloadidentityprovider.NewTenantWorkloadIdentityProvidersDataSource,
 		resourcetenantworkloadidentityfederationrule.NewTenantWorkloadIdentityFederationRuleDataSource,
 		resourcetenantworkloadidentityfederationrule.NewTenantWorkloadIdentityFederationRulesDataSource,
+		resourceorganizationwebhookendpoint.NewOrganizationWebhookEndpointDataSource,
+		resourceorganizationwebhookendpoint.NewOrganizationWebhookEndpointsDataSource,
+		resourceorganizationwebhookendpoint.NewOrganizationWebhookEventTypesDataSource,
 		resourceorganizationhealthalertrule.NewOrganizationHealthAlertRulesDataSource,
 		resourceprojecthealthalertrule.NewProjectHealthAlertRulesDataSource,
 		resourceorganizationprofile.NewOrganizationProfileDataSource,
