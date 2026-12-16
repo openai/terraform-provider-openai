@@ -319,6 +319,44 @@ func TestProviderSameOriginRedirectPreservesAdminCredentials(t *testing.T) {
 	}
 }
 
+func TestProviderRequestTimeout(t *testing.T) {
+	for _, test := range []struct {
+		input   any
+		want    time.Duration
+		wantErr bool
+	}{
+		{nil, 0, false}, // Unset: use the client's default.
+		{"90s", 90 * time.Second, false},
+		{"5m", 5 * time.Minute, false},
+		{"", 0, true},
+		{"90", 0, true},
+		{"0s", 0, true},
+		{"-1s", 0, true},
+		{"301s", 0, true},
+		{tftypes.UnknownValue, 0, true},
+	} {
+		t.Run(fmt.Sprint(test.input), func(t *testing.T) {
+			response := configureProviderWithAttributeValues(t, "", false, map[string]tftypes.Value{
+				"admin_api_key":   tftypes.NewValue(tftypes.String, testAdminAPIKey),
+				"request_timeout": tftypes.NewValue(tftypes.String, test.input),
+			}, nil)
+			if response.Diagnostics.HasError() != test.wantErr {
+				t.Fatalf("unexpected diagnostics: %v", response.Diagnostics)
+			}
+			if test.wantErr {
+				if response.ResourceData != nil || response.DataSourceData != nil {
+					t.Fatal("invalid timeout returned provider data")
+				}
+				return
+			}
+			client, ok := response.DataSourceData.(*openaiapi.ProviderData).Client("admin")
+			if !ok || client.RequestAttemptTimeout != test.want {
+				t.Fatalf("expected a client with timeout %s", test.want)
+			}
+		})
+	}
+}
+
 func TestProviderRejectsUnknownCredentialsWithoutEnvironmentFallback(t *testing.T) {
 	tests := []struct {
 		name                string

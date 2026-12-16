@@ -75,6 +75,7 @@ type OpenAIProviderModel struct {
 	APIKey                        types.String `tfsdk:"api_key"`
 	WorkspaceAdminAPIKey          types.String `tfsdk:"workspace_admin_api_key"`
 	TenantAdminAPIKey             types.String `tfsdk:"tenant_admin_api_key"`
+	RequestTimeout                types.String `tfsdk:"request_timeout"`
 	WorkspaceRequiredScimGroupIDs types.Set    `tfsdk:"workspace_required_scim_group_ids"`
 	BaseURL                       types.String `tfsdk:"base_url"`
 	WorkspaceBaseURL              types.String `tfsdk:"workspace_base_url"`
@@ -115,6 +116,12 @@ func (p *OpenAIProvider) Schema(ctx context.Context, req provider.SchemaRequest,
 				Required:            false,
 				Optional:            true,
 				Sensitive:           true,
+			},
+			"request_timeout": schema.StringAttribute{
+				MarkdownDescription: "How long the provider waits for each HTTP attempt, including time to read the response body. Use a positive Go duration up to `5m`, such as `\"90s\"`. By default, each GET attempt times out after `30s` and writes have no per-attempt timeout. The provider allows up to `5m` per request, including retries and backoff. Each page of a list is a separate request. For writes, cooldowns and retry delays count toward the per-attempt timeout. If a write times out, check whether it succeeded before retrying.",
+				Required:            false,
+				Optional:            true,
+				Sensitive:           false,
 			},
 			"workspace_required_scim_group_ids": schema.SetAttribute{
 				ElementType:         types.StringType,
@@ -209,6 +216,19 @@ func (p *OpenAIProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	} else if value, ok := os.LookupEnv("OPENAI_TENANT_ADMIN_KEY"); ok {
 		clientConfig.TenantAdminAPIKey = value
 		credentialTenantAdminAPIKeyFromEnvironment = strings.TrimSpace(value) != ""
+	}
+
+	if !data.RequestTimeout.IsNull() {
+		if data.RequestTimeout.IsUnknown() {
+			resp.Diagnostics.AddError("Unknown request timeout", "request_timeout must be known during provider configuration.")
+			return
+		}
+		timeout, err := openaiapi.ParseRequestTimeout(data.RequestTimeout.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Invalid request timeout", err.Error())
+			return
+		}
+		clientConfig.RequestAttemptTimeout = timeout
 	}
 
 	if !data.WorkspaceRequiredScimGroupIDs.IsNull() {
@@ -330,11 +350,12 @@ func (p *OpenAIProvider) Configure(ctx context.Context, req provider.ConfigureRe
 			)
 		}
 		return &openaiapi.APIClient{
-			BaseURL:         endpoint.String(),
-			Organization:    organization,
-			Project:         project,
-			ProviderVersion: p.version,
-			Client:          openai.NewClient(options...),
+			BaseURL:               endpoint.String(),
+			Organization:          organization,
+			Project:               project,
+			ProviderVersion:       p.version,
+			RequestAttemptTimeout: clientConfig.RequestAttemptTimeout,
+			Client:                openai.NewClient(options...),
 		}
 	}
 	providerData := openaiapi.NewProviderData()

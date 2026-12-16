@@ -284,6 +284,7 @@ provider "openai" {
 - `base_url` (String) Base URL used for Platform organization and project API requests. Defaults to https://api.openai.com/v1.
 - `organization` (String) Organization identifier to send with requests.
 - `project` (String) Project identifier to send with requests.
+- `request_timeout` (String) How long the provider waits for each HTTP attempt, including time to read the response body. Use a positive Go duration up to `5m`, such as `"90s"`. By default, each GET attempt times out after `30s` and writes have no per-attempt timeout. The provider allows up to `5m` per request, including retries and backoff. Each page of a list is a separate request. For writes, cooldowns and retry delays count toward the per-attempt timeout. If a write times out, check whether it succeeded before retrying.
 - `tenant_admin_api_key` (String, Sensitive) Tenant admin API key. Prefer OPENAI_TENANT_ADMIN_KEY in the Terraform process environment for plan and apply. Explicit credentials can be saved in plans even when marked sensitive. A custom tenant_base_url requires an explicitly configured key.
 - `tenant_base_url` (String) Base URL used for tenant admin API requests. Defaults to https://api.openai.com/v1.
 - `workspace_admin_api_key` (String, Sensitive) Workspace admin API key. Prefer OPENAI_WORKSPACE_ADMIN_KEY in the Terraform process environment for plan and apply. Explicit credentials can be saved in plans even when marked sensitive. A custom workspace_base_url requires an explicitly configured key.
