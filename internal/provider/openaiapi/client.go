@@ -2178,6 +2178,12 @@ func (c *APIClient) paginatedRequest(ctx context.Context, method string, path st
 				merged = map[string]any{}
 			}
 			merged["data"] = items
+			if _, exposed := merged["last_id"]; exposed && page > 1 {
+				// Use the last combined item even if the terminal page is empty.
+				if id := nextPageCursor(nil, items); id != "" {
+					merged["last_id"] = id
+				}
+			}
 			merged["has_more"] = false
 			merged["next"] = nil
 			return merged, nil

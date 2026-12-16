@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	frameworkresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	resourceschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -149,7 +151,17 @@ func writeOrganizationWebhookEndpoint(w http.ResponseWriter, name string, includ
 }
 
 func TestOrganizationWebhookEndpointCreateRejectsNullSigningSecret(t *testing.T) {
+	var deleted atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodDelete {
+			if req.URL.Path != "/v1/organization/webhook_endpoints/"+webhookTestID {
+				t.Errorf("unexpected cleanup path %q", req.URL.Path)
+			}
+			deleted.Store(true)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, "{\"id\":%q,\"object\":\"webhook_endpoint.deleted\",\"deleted\":true}", webhookTestID)
+			return
+		}
 		response := organizationWebhookEndpointResponse("created")
 		response["signing_secret"] = nil
 		w.Header().Set("Content-Type", "application/json")
@@ -175,6 +187,76 @@ func TestOrganizationWebhookEndpointCreateRejectsNullSigningSecret(t *testing.T)
 	)
 	if !createResponse.Diagnostics.HasError() {
 		t.Fatal("create accepted a null signing_secret")
+	}
+	ctx := context.Background()
+	var failed OrganizationWebhookEndpointResourceModel
+	if diags := createResponse.State.Get(ctx, &failed); diags.HasError() {
+		t.Fatalf("read failed creation state: %v", diags)
+	}
+	if failed.ID.ValueString() != webhookTestID || !failed.SigningSecret.IsNull() ||
+		failed.Name.ValueString() != "created" || failed.URL.ValueString() != "https://example.com/openai/webhooks" {
+		t.Fatal("failed creation should retain endpoint identity and configuration without a secret")
+	}
+	cleanup := &frameworkresource.DeleteResponse{State: createResponse.State}
+	managed.Delete(ctx, frameworkresource.DeleteRequest{State: createResponse.State}, cleanup)
+	if cleanup.Diagnostics.HasError() || !deleted.Load() || !cleanup.State.Raw.IsNull() {
+		t.Fatalf("cleanup after failed creation: %v", cleanup.Diagnostics)
+	}
+}
+
+func TestOrganizationWebhookEndpointsLastIDMatchesCombinedList(t *testing.T) {
+	ctx := context.Background()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		id := "whe_first"
+		switch req.URL.Query().Get("after") {
+		case "":
+		case "whe_first":
+			id = "whe_second"
+		default:
+			t.Errorf("unexpected cursor %q", req.URL.Query().Get("after"))
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		endpoint := organizationWebhookEndpointResponse("paginated")
+		endpoint["id"] = id
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list", "data": []any{endpoint}, "first_id": id,
+			"last_id": id, "has_more": id == "whe_first",
+		})
+	}))
+	t.Cleanup(server.Close)
+
+	source := &OrganizationWebhookEndpointsDataSource{client: organizationWebhookEndpointResource(t, server.URL).client}
+	var schema datasource.SchemaResponse
+	source.Schema(ctx, datasource.SchemaRequest{}, &schema)
+	state := tfsdk.State{Schema: schema.Schema}
+	itemType := types.ObjectType{AttrTypes: OrganizationWebhookEndpointsDataSourceItemModel{}.AttributeTypes()}
+	if diags := state.Set(ctx, &OrganizationWebhookEndpointsDataSourceModel{
+		ID: types.StringNull(), ResponseJSON: types.StringNull(), WebhookEndpoints: types.ListNull(itemType),
+	}); diags.HasError() {
+		t.Fatalf("initialize list config: %v", diags)
+	}
+	response := &datasource.ReadResponse{State: tfsdk.State{Schema: schema.Schema}}
+	source.Read(ctx, datasource.ReadRequest{Config: tfsdk.Config{Schema: schema.Schema, Raw: state.Raw}}, response)
+	if response.Diagnostics.HasError() {
+		t.Fatalf("list webhook endpoints: %v", response.Diagnostics)
+	}
+	var list OrganizationWebhookEndpointsDataSourceModel
+	if diags := response.State.Get(ctx, &list); diags.HasError() {
+		t.Fatalf("read list state: %v", diags)
+	}
+	var items []OrganizationWebhookEndpointsDataSourceItemModel
+	if diags := list.WebhookEndpoints.ElementsAs(ctx, &items, false); diags.HasError() || len(items) != 2 {
+		t.Fatalf("expected two endpoints, got %d: %v", len(items), diags)
+	}
+	var combined map[string]any
+	if err := json.Unmarshal([]byte(list.ResponseJSON.ValueString()), &combined); err != nil {
+		t.Fatal(err)
+	}
+	if combined["first_id"] != "whe_first" || combined["last_id"] != items[1].ID.ValueString() ||
+		items[1].ID.ValueString() != "whe_second" || combined["has_more"] != false {
+		t.Fatal("response_json cursors must describe the combined list")
 	}
 }
 
