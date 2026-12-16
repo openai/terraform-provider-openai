@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.4.0](https://github.com/openai/terraform-provider-openai/compare/v2.3.0...v2.4.0) (2026-12-16)
+
+
+### Features
+
+* manage organization webhook endpoints with an Admin API key ([#201](https://github.com/openai/terraform-provider-openai/issues/201)) ([63c5bb6](https://github.com/openai/terraform-provider-openai/commit/63c5bb6c97f4434900876afd112ee4c55f6ff423))
+
 ## [2.3.0](https://github.com/openai/terraform-provider-openai/compare/v2.2.0...v2.3.0) (2026-12-15)
 
 
