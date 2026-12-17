@@ -604,6 +604,7 @@ type requestLifecycleState struct {
 type retryAfterCooldown struct {
 	mu          sync.Mutex
 	until       time.Time
+	writeUntil  time.Time
 	generation  uint64
 	releaseOnce sync.Once
 	releaseGate chan struct{}
@@ -660,6 +661,14 @@ func (c *retryAfterCooldown) observeResponse(response *http.Response, now time.T
 	defer c.mu.Unlock()
 	if ok {
 		until := now.Add(delay)
+		// A stop delays later writes only. Leave the shared generation
+		// alone so an in-flight success can finish the read cooldown.
+		if values := response.Header.Values("X-Should-Retry"); len(values) == 1 && values[0] == "false" {
+			if until.After(c.writeUntil) {
+				c.writeUntil = until
+			}
+			return
+		}
 		if until.After(c.until) {
 			c.until = until
 		}
@@ -671,7 +680,19 @@ func (c *retryAfterCooldown) observeResponse(response *http.Response, now time.T
 		response.StatusCode != http.StatusTooManyRequests &&
 		c.generation == generation {
 		c.until = time.Time{}
+		if !c.writeUntil.After(now) {
+			c.writeUntil = time.Time{}
+		}
 	}
+}
+
+func (c *retryAfterCooldown) deadline(method string) (time.Time, uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if method != http.MethodGet && c.writeUntil.After(c.until) {
+		return c.writeUntil, c.generation
+	}
+	return c.until, c.generation
 }
 
 func (c *retryAfterCooldown) acquireDelayedRelease(ctx context.Context) (func(), error) {
@@ -699,14 +720,11 @@ func (c *retryAfterCooldown) acquireDelayedRelease(ctx context.Context) (func(),
 	}
 }
 
-func (c *retryAfterCooldown) wait(ctx context.Context) (bool, uint64, func(), error) {
+func (c *retryAfterCooldown) wait(ctx context.Context, method string) (bool, uint64, func(), error) {
 	coordinated := false
 	var generation uint64
 	for {
-		c.mu.Lock()
-		until := c.until
-		currentGeneration := c.generation
-		c.mu.Unlock()
+		until, currentGeneration := c.deadline(method)
 		if until.IsZero() {
 			if !coordinated {
 				return false, 0, func() {}, nil
@@ -732,10 +750,7 @@ func (c *retryAfterCooldown) wait(ctx context.Context) (bool, uint64, func(), er
 		if err != nil {
 			return true, generation, func() {}, err
 		}
-		c.mu.Lock()
-		until = c.until
-		generation = c.generation
-		c.mu.Unlock()
+		until, generation = c.deadline(method)
 		if !until.IsZero() && time.Until(until) > 0 {
 			release()
 			continue
@@ -871,7 +886,7 @@ func (c *APIClient) requestObservationErrorMessage(observation requestObservatio
 	case observation.Phase == requestObservationLifecycle && observation.Outcome == requestOutcomeRequestError:
 		return "OpenAI API retry lifecycle failed during request transport or response decoding", true
 	case observation.Phase == requestObservationLifecycle && observation.Outcome == requestOutcomeAPIError && (observation.StatusCode == http.StatusTooManyRequests || observation.StatusCode >= http.StatusInternalServerError):
-		return "OpenAI API retry lifecycle ended with a terminal retryable API error", true
+		return "OpenAI API retry lifecycle ended with a terminal API error", true
 	default:
 		return "", false
 	}
@@ -946,7 +961,7 @@ func (c *APIClient) recordPaginationObservation(ctx context.Context, observation
 func (c *APIClient) requestTelemetryMiddleware(ctx context.Context, method string, path string, lifecycle *requestLifecycleState) option.Middleware {
 	return func(request *http.Request, next option.MiddlewareNext) (*http.Response, error) {
 		cooldownWaitStartedAt := time.Now()
-		coordinatedCooldown, cooldownGeneration, releaseCooldown, err := c.retryAfterCooldown.wait(request.Context())
+		coordinatedCooldown, cooldownGeneration, releaseCooldown, err := c.retryAfterCooldown.wait(request.Context(), method)
 		cooldownWaitDuration := time.Since(cooldownWaitStartedAt)
 		lifecycle.recordCooldownWait(cooldownWaitDuration)
 		if err != nil {
