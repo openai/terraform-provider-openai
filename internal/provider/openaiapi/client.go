@@ -970,24 +970,36 @@ func (c *APIClient) requestTelemetryMiddleware(ctx context.Context, method strin
 	// The SDK invokes this middleware once per attempt, serially for each request.
 	var previousWriteDeadline time.Time
 	return func(request *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+		// Limit only the cooldown wait. An admitted retry keeps its fresh SDK context.
+		waitCtx := request.Context()
+		if !previousWriteDeadline.IsZero() {
+			var cancel context.CancelFunc
+			waitCtx, cancel = context.WithDeadline(waitCtx, previousWriteDeadline)
+			defer cancel()
+		}
 		cooldownWaitStartedAt := time.Now()
-		coordinatedCooldown, cooldownGeneration, releaseCooldown, err := c.retryAfterCooldown.wait(request.Context(), method)
+		coordinatedCooldown, cooldownGeneration, releaseCooldown, err := c.retryAfterCooldown.wait(waitCtx, method)
+		defer releaseCooldown()
 		cooldownWaitDuration := time.Since(cooldownWaitStartedAt)
 		lifecycle.recordCooldownWait(cooldownWaitDuration)
-		if err != nil {
-			return nil, err
-		}
-		defer releaseCooldown()
-		startedAt := time.Now()
 		if method != http.MethodGet {
-			// Backoff can finish at the deadline before cancellation is delivered.
-			// The SDK already gave this retry a fresh context, so check the old deadline.
-			if !previousWriteDeadline.IsZero() && !startedAt.Before(previousWriteDeadline) {
+			if ctxErr := request.Context().Err(); ctxErr != nil {
+				err = ctxErr
+			}
+			// A timer can win before cancellation is delivered at the same deadline.
+			if deadline, ok := waitCtx.Deadline(); err == nil && ok && !time.Now().Before(deadline) {
+				err = context.DeadlineExceeded
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
 				// A nil response would tell the SDK to retry the error again.
 				return &http.Response{Header: http.Header{"X-Should-Retry": {"false"}}, Body: http.NoBody}, context.DeadlineExceeded
 			}
 			previousWriteDeadline, _ = request.Context().Deadline()
 		}
+		if err != nil {
+			return nil, err
+		}
+		startedAt := time.Now()
 		retryCount := lifecycle.beginAttempt()
 
 		attemptContext := request.Context()

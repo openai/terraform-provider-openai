@@ -1563,9 +1563,66 @@ func TestRequestWriteAttemptTimeout(t *testing.T) {
 	}
 }
 
+func TestRequestWriteBeforeSend(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		callerTimeout time.Duration
+		cooldown      bool
+		wantErr       error
+	}{
+		{name: "cooldown ends at deadline", callerTimeout: time.Second, cooldown: true, wantErr: context.DeadlineExceeded},
+		{name: "already expired", callerTimeout: 0, wantErr: context.DeadlineExceeded},
+		{name: "already canceled", callerTimeout: time.Second, wantErr: context.Canceled},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const timeout = 100 * time.Millisecond
+				calls, attempts := 0, -1
+				transport := retryDelayHTTPClient(func(request *http.Request) (*http.Response, error) {
+					calls++
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader("{}")), Request: request}, nil
+				})
+				client := &APIClient{
+					Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://example.invalid/v1/"), option.WithHTTPClient(transport)),
+					RequestAttemptTimeout: timeout,
+					requestObserver: func(observation requestObservation) {
+						if observation.Phase == requestObservationLifecycle {
+							attempts = observation.AttemptCount
+						}
+					},
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), test.callerTimeout)
+				defer cancel()
+				if test.cooldown {
+					client.retryAfterCooldown.observeResponse(&http.Response{
+						StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After-Ms": {"100"}},
+					}, time.Now(), false, 0)
+				}
+				if test.wantErr == context.Canceled {
+					cancel()
+				}
+				_, err := client.Request(ctx, http.MethodPost, "/organization/groups", nil, nil, nil)
+				if calls != 0 || attempts != 0 || !errors.Is(err, test.wantErr) || strings.Contains(err.Error(), "check remote state") {
+					t.Fatalf("expected no POST and %v without write guidance, got %d calls, %d attempts: %v", test.wantErr, calls, attempts, err)
+				}
+			})
+		})
+	}
+}
+
 func TestRequestWriteRetryDeadline(t *testing.T) {
-	for _, delay := range []int{49, 50, 51} {
-		t.Run(fmt.Sprintf("backoff_%dms", delay), func(t *testing.T) {
+	for _, test := range []struct {
+		delayMs    int
+		cooldownMs int
+		wantRetry  bool
+	}{
+		{49, 0, true},
+		{50, 0, false},
+		{51, 0, false},
+		{49, 500, false},
+		{40, 39, true},
+	} {
+		t.Run(fmt.Sprintf("backoff_%dms_cooldown_%dms", test.delayMs, test.cooldownMs), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const timeout = 100 * time.Millisecond
 				calls := 0
@@ -1576,7 +1633,13 @@ func TestRequestWriteRetryDeadline(t *testing.T) {
 					if calls == 1 {
 						time.Sleep(50 * time.Millisecond)
 						status = http.StatusServiceUnavailable
-						header.Set("Retry-After-Ms", fmt.Sprint(delay))
+						header.Set("Retry-After-Ms", fmt.Sprint(test.delayMs))
+					} else {
+						// A retry admitted at 99ms must keep its fresh SDK deadline.
+						time.Sleep(2 * time.Millisecond)
+						if err := request.Context().Err(); err != nil {
+							t.Fatalf("retry lost its fresh deadline: %v", err)
+						}
 					}
 					return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader("{}")), Request: request}, nil
 				})
@@ -1584,12 +1647,19 @@ func TestRequestWriteRetryDeadline(t *testing.T) {
 					Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://example.invalid/v1/"), option.WithHTTPClient(transport)),
 					RequestAttemptTimeout: timeout,
 				}
+				if test.cooldownMs > 0 {
+					time.AfterFunc(60*time.Millisecond, func() {
+						client.retryAfterCooldown.observeResponse(&http.Response{
+							StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After-Ms": {fmt.Sprint(test.cooldownMs)}},
+						}, time.Now(), false, 0)
+					})
+				}
 				start := time.Now()
 				_, err := client.Request(context.Background(), http.MethodPost, "/organization/groups", nil, nil, map[string]any{"name": "test"})
 				elapsed := time.Since(start)
-				if delay < 50 {
-					if err != nil || calls != 2 || elapsed != 99*time.Millisecond {
-						t.Fatalf("expected a successful retry at 99ms, got %d calls in %s: %v", calls, elapsed, err)
+				if test.wantRetry {
+					if err != nil || calls != 2 || elapsed != 101*time.Millisecond {
+						t.Fatalf("expected a successful retry finishing at 101ms, got %d calls in %s: %v", calls, elapsed, err)
 					}
 					return
 				}
