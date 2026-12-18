@@ -1156,10 +1156,11 @@ func (c *APIClient) request(ctx context.Context, method string, path string, pat
 			)
 		}
 		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-			if method != http.MethodGet && c.RequestAttemptTimeout > 0 {
+			// Transport timeouts can also match DeadlineExceeded before the SDK deadline.
+			if method != http.MethodGet {
 				return nil, fmt.Errorf(
-					"OpenAI API %s %s reached request_timeout (%s) after %d attempt(s) (last_status_code=%d)%s: %w",
-					method, path, c.RequestAttemptTimeout, attemptCount, statusCode, writeGuidance, context.DeadlineExceeded,
+					"OpenAI API %s %s timed out after %d attempt(s) (last_status_code=%d)%s: %w",
+					method, path, attemptCount, statusCode, writeGuidance, context.DeadlineExceeded,
 				)
 			}
 			return nil, fmt.Errorf(

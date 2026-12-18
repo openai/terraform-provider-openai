@@ -1388,6 +1388,58 @@ func TestRequestLifecycleTimeoutWriteGuidance(t *testing.T) {
 	}
 }
 
+func TestRequestWriteTransportTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := retryDelayHTTPClient(func(request *http.Request) (*http.Response, error) {
+			// Simulate a dial deadline expiring while the SDK attempt is still active.
+			dial, cancel := context.WithTimeout(request.Context(), time.Millisecond)
+			defer cancel()
+			<-dial.Done()
+			if err := request.Context().Err(); err != nil {
+				t.Fatalf("attempt already expired: %v", err)
+			}
+			return nil, dial.Err()
+		})
+		client := &APIClient{
+			Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://example.invalid/v1/"), option.WithHTTPClient(transport)),
+			RequestAttemptTimeout: 90 * time.Second,
+		}
+		_, err := client.RequestWithoutRetries(context.Background(), http.MethodPost, "/organization/groups", nil, nil, nil)
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "check remote state before retrying") {
+			t.Fatalf("expected a timeout with write guidance, got %v", err)
+		}
+		if strings.Contains(err.Error(), "request_timeout") || strings.Contains(err.Error(), "retry-lifecycle timeout") {
+			t.Fatalf("transport timeout attributed to a provider deadline: %v", err)
+		}
+	})
+}
+
+func TestRequestWriteAttemptTimeout(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				transport := retryDelayHTTPClient(func(request *http.Request) (*http.Response, error) {
+					<-request.Context().Done()
+					return nil, request.Context().Err()
+				})
+				const timeout = 200 * time.Millisecond
+				client := &APIClient{
+					Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://example.invalid/v1/"), option.WithHTTPClient(transport)),
+					RequestAttemptTimeout: timeout,
+				}
+				start := time.Now()
+				_, err := client.Request(context.Background(), method, "/organization/groups", nil, nil, nil)
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("expected a write deadline, got %v", err)
+				}
+				if elapsed := time.Since(start); elapsed != timeout {
+					t.Fatalf("write took %s, want %s", elapsed, timeout)
+				}
+			})
+		})
+	}
+}
+
 func TestRequestMutationTimeoutDoesNotReplayWrite(t *testing.T) {
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		t.Run(method, func(t *testing.T) {
