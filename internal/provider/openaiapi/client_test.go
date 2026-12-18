@@ -617,6 +617,20 @@ func TestRetryAfterDuration(t *testing.T) {
 			ok:       true,
 		},
 		{
+			name:     "stop preserves delay for writes",
+			status:   http.StatusTooManyRequests,
+			headers:  map[string]string{"X-Should-Retry": "false", "Retry-After": "2"},
+			expected: 2 * time.Second,
+			ok:       true,
+		},
+		{
+			name:     "invalid directive preserves delay",
+			status:   http.StatusTooManyRequests,
+			headers:  map[string]string{"X-Should-Retry": "FALSE", "Retry-After": "2"},
+			expected: 2 * time.Second,
+			ok:       true,
+		},
+		{
 			name:    "non-rate-limit response",
 			status:  http.StatusServiceUnavailable,
 			headers: map[string]string{"Retry-After": "2"},
@@ -640,6 +654,115 @@ func TestRetryAfterDuration(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testStopDelaysOnlyWrites(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int64
+		transport := retryDelayHTTPClient(func(request *http.Request) (*http.Response, error) {
+			header := http.Header{"Content-Type": {"application/json"}}
+			status, body := http.StatusOK, `{"id":"group-test"}`
+			if calls.Add(1) == 1 {
+				status = http.StatusTooManyRequests
+				header.Set("x-should-retry", "false")
+				header.Set("Retry-After-Ms", "200")
+				header.Set("x-request-id", "req-denied")
+				body = `{"error":{"message":"billing required","type":"insufficient_quota","code":"credit_balance_exhausted"}}`
+			}
+			return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+		})
+		client := &APIClient{
+			Client: openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://example.invalid/v1/"), option.WithHTTPClient(transport)),
+		}
+		ctx := context.Background()
+		started := time.Now()
+		_, err := client.Request(ctx, http.MethodGet, "/organization/projects", nil, nil, nil)
+		var denied *openai.Error
+		if !errors.As(err, &denied) || denied.StatusCode != http.StatusTooManyRequests ||
+			denied.Code != "credit_balance_exhausted" || denied.Response.Header.Get("x-request-id") != "req-denied" || calls.Load() != 1 {
+			t.Fatalf("expected the original denial after one attempt, got %v after %d attempts", err, calls.Load())
+		}
+		short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		write := make(chan error, 1)
+		go func() {
+			_, err := client.RequestWithoutRetries(short, http.MethodPost, "/organization/groups", nil, nil, nil)
+			write <- err
+		}()
+		synctest.Wait()
+		for _, path := range []string{"/organization/groups/group-test", "/organization/projects"} {
+			if _, err := client.Request(ctx, http.MethodGet, path, nil, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if elapsed := time.Since(started); elapsed != 0 || calls.Load() != 3 {
+			t.Fatalf("expected both reads to proceed while the write waits, got %d sends in %s", calls.Load(), elapsed)
+		}
+		if err := <-write; !errors.Is(err, context.DeadlineExceeded) || calls.Load() != 3 {
+			t.Fatalf("expected the write to time out before sending, got %v after %d sends", err, calls.Load())
+		}
+		if _, err := client.RequestWithoutRetries(ctx, http.MethodPost, "/organization/projects", nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(started); elapsed != 200*time.Millisecond || calls.Load() != 4 {
+			t.Fatalf("expected one write after Retry-After, got %d sends in %s", calls.Load(), elapsed)
+		}
+	})
+}
+
+func testOverlappingCooldowns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		started := time.Now()
+		cooldown := &retryAfterCooldown{}
+		// Two in-flight requests finish together. Duplicate stop headers
+		// still impose a shared delay. Only the longer delay is write-only.
+		cooldown.observeResponse(&http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Retry-After": {"1"}, "X-Should-Retry": {"false", "false"}},
+		}, started, false, 0)
+		stop := &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Retry-After": {"2"}, "X-Should-Retry": {"false"}},
+		}
+		cooldown.observeResponse(stop, started, false, 0)
+
+		// A fresh stop arrives during each request. Neither success can
+		// clear the newer delay for writes.
+		for _, test := range []struct {
+			method string
+			want   time.Duration
+		}{{http.MethodGet, time.Second}, {http.MethodPost, 3 * time.Second}} {
+			coordinated, generation, release, err := cooldown.wait(ctx, test.method)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cooldown.observeResponse(stop, time.Now(), false, 0)
+			cooldown.observeResponse(&http.Response{StatusCode: http.StatusOK}, time.Now(), coordinated, generation)
+			release()
+			if elapsed := time.Since(started); elapsed != test.want {
+				t.Fatalf("%s released after %s, want %s", test.method, elapsed, test.want)
+			}
+		}
+		_, _, release, err := cooldown.wait(ctx, http.MethodPost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		if elapsed := time.Since(started); elapsed != 5*time.Second {
+			t.Fatalf("older write cleared a newer delay, released after %s", elapsed)
+		}
+
+		// The first GET completed the shared cooldown. A new GET must
+		// proceed even while this write still holds the release gate.
+		short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		_, _, done, err := cooldown.wait(short, http.MethodGet)
+		if err != nil {
+			t.Fatalf("read queued behind a write after the shared cooldown ended: %v", err)
+		}
+		done()
+	})
 }
 
 func TestRequestSharesRetryAfterCooldown(t *testing.T) {
@@ -697,7 +820,7 @@ func TestRetryAfterCooldownHonorsCancellation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
 	startedAt := time.Now()
-	_, _, _, err := cooldown.wait(ctx)
+	_, _, _, err := cooldown.wait(ctx, http.MethodGet)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("cooldown wait returned %v, want context deadline exceeded", err)
 	}
@@ -722,7 +845,7 @@ func TestRetryAfterCooldownSerializesPostDeadlineWaiters(t *testing.T) {
 	var order atomic.Int64
 	for range 2 {
 		go func() {
-			coordinated, _, release, err := cooldown.wait(ctx)
+			coordinated, _, release, err := cooldown.wait(ctx, http.MethodGet)
 			if err != nil {
 				done <- err
 				return
@@ -788,7 +911,7 @@ func TestRetryAfterCooldownDoesNotClearNewerGeneration(t *testing.T) {
 		Header:     http.Header{"Retry-After-Ms": []string{"1"}},
 	}
 	cooldown.observeResponse(response, time.Now().Add(-time.Second), false, 0)
-	coordinated, generation, release, err := cooldown.wait(context.Background())
+	coordinated, generation, release, err := cooldown.wait(context.Background(), http.MethodGet)
 	if err != nil {
 		t.Fatalf("wait returned error for expired cooldown: %v", err)
 	}
@@ -815,7 +938,7 @@ func TestRetryAfterCooldownDoesNotClearNewerGeneration(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
-	_, _, _, err = cooldown.wait(ctx)
+	_, _, _, err = cooldown.wait(ctx, http.MethodGet)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("older success cleared a newer cooldown generation: %v", err)
 	}
@@ -1727,6 +1850,8 @@ func (client retryDelayHTTPClient) Do(request *http.Request) (*http.Response, er
 }
 
 func TestRequestRetryAfterLifecycleBudget(t *testing.T) {
+	t.Run("stop delays only writes", testStopDelaysOnlyWrites)
+	t.Run("overlapping cooldowns", testOverlappingCooldowns)
 	for _, test := range []struct {
 		name        string
 		timeout     time.Duration
