@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.5.0](https://github.com/openai/terraform-provider-openai/compare/v2.4.0...v2.5.0) (2026-12-18)
+
+
+### Features
+
+* configure HTTP request timeouts for reads and writes ([#204](https://github.com/openai/terraform-provider-openai/issues/204)) ([ac0f2b2](https://github.com/openai/terraform-provider-openai/commit/ac0f2b24710182af94d3fc15ba5aaad4291bee38))
+
+
+### Bug Fixes
+
+* keep reads moving after a stopped 429 ([#205](https://github.com/openai/terraform-provider-openai/issues/205)) ([490ba16](https://github.com/openai/terraform-provider-openai/commit/490ba161d41db4dc99b1438fb65f1915ed8d3dd3))
+
 ## [2.4.0](https://github.com/openai/terraform-provider-openai/compare/v2.3.0...v2.4.0) (2026-12-16)
 
 
