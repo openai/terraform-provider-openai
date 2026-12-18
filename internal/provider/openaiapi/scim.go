@@ -23,8 +23,9 @@ var (
 	errGroupRead            = errors.New("could not verify the workspace group; check the workspace, group ID and directory read permission")
 )
 
-func (c *APIClient) workspaceRequestOptions(ctx context.Context, method, path string, response **http.Response) []option.RequestOption {
-	opts := c.requestOptions(ctx, method, path, &requestLifecycleState{})
+func (c *APIClient) workspaceRequestOptions(ctx context.Context, method, path string, response **http.Response) ([]option.RequestOption, *requestLifecycleState) {
+	lifecycle := &requestLifecycleState{}
+	opts := c.requestOptions(ctx, method, path, lifecycle)
 	// Even same-origin redirects can switch the principal or replay a write.
 	opts = append(opts, option.WithResponseInto(response), option.WithHTTPClient(&http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -42,7 +43,7 @@ func (c *APIClient) workspaceRequestOptions(ctx context.Context, method, path st
 			return res, err
 		}))
 	}
-	return opts
+	return opts, lifecycle
 }
 
 // WorkspaceGroup reads directory metadata without requesting the roster.
@@ -59,7 +60,7 @@ func (c *APIClient) WorkspaceGroup(ctx context.Context, workspace, group string)
 	defer cancel()
 	var response *http.Response
 	var raw []byte
-	opts := c.workspaceRequestOptions(ctx, http.MethodGet, path, &response)
+	opts, _ := c.workspaceRequestOptions(ctx, http.MethodGet, path, &response)
 	err = c.Client.Execute(ctx, http.MethodGet, endpoint, nil, &raw, opts...)
 	if err != nil || response == nil || response.StatusCode != http.StatusOK {
 		return nil, errGroupRead
