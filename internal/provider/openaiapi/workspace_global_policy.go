@@ -63,7 +63,7 @@ func (c *APIClient) policyRequest(ctx context.Context, workspace, method, path, 
 	defer cancel()
 	var response *http.Response
 	var body []byte
-	opts := c.workspaceRequestOptions(ctx, method, path, &response)
+	opts, lifecycle := c.workspaceRequestOptions(ctx, method, path, &response)
 	opts = append(opts, option.WithQuery("include_environments", "true"))
 	if method == http.MethodPut {
 		opts = append(opts, option.WithHeader("If-Match", revision))
@@ -72,6 +72,10 @@ func (c *APIClient) policyRequest(ctx context.Context, workspace, method, path, 
 		return nil, nil, err
 	}
 	err = c.Client.Execute(ctx, method, endpoint, payload, &body, opts...)
+	// A cooldown timeout can produce a synthetic response without sending a request.
+	if lifecycle.attempts.Load() == 0 && errors.Is(err, context.DeadlineExceeded) {
+		return nil, nil, fmt.Errorf("workspace policy %s was not sent: %w", method, context.DeadlineExceeded)
+	}
 	if response != nil && response.StatusCode != http.StatusOK {
 		if response.StatusCode/100 != 4 || response.StatusCode == http.StatusRequestTimeout {
 			return nil, nil, policyReceiptError(method, fmt.Sprintf("workspace policy %s returned HTTP %d", method, response.StatusCode))

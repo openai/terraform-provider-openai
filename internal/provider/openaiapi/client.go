@@ -41,6 +41,7 @@ type APIClient struct {
 	TenantBaseURL                 string
 	Organization                  string
 	Project                       string
+	RequestAttemptTimeout         time.Duration
 	ProviderVersion               string
 	Client                        openai.Client
 	responseCache                 responseCache
@@ -49,7 +50,6 @@ type APIClient struct {
 	// The following fields are test hooks. Provider operation uses the bounded
 	// defaults below.
 	requestTimeout            time.Duration
-	requestAttemptTimeout     time.Duration
 	slowRequestThreshold      time.Duration
 	maxResponseBytes          int64
 	maxPaginatedResponseBytes int64
@@ -818,9 +818,17 @@ func (c *APIClient) effectiveRequestTimeout() time.Duration {
 	return defaultRequestTimeout
 }
 
+func ParseRequestTimeout(value string) (time.Duration, error) {
+	timeout, err := time.ParseDuration(value)
+	if err != nil || timeout <= 0 || timeout > defaultRequestTimeout {
+		return 0, fmt.Errorf("request_timeout must be a positive duration no greater than %s, for example 90s", defaultRequestTimeout)
+	}
+	return timeout, nil
+}
+
 func (c *APIClient) effectiveRequestAttemptTimeout() time.Duration {
-	if c.requestAttemptTimeout > 0 {
-		return c.requestAttemptTimeout
+	if c.RequestAttemptTimeout > 0 {
+		return c.RequestAttemptTimeout
 	}
 	return defaultRequestAttemptTimeout
 }
@@ -959,15 +967,38 @@ func (c *APIClient) recordPaginationObservation(ctx context.Context, observation
 }
 
 func (c *APIClient) requestTelemetryMiddleware(ctx context.Context, method string, path string, lifecycle *requestLifecycleState) option.Middleware {
+	// The SDK invokes this middleware once per attempt, serially for each request.
+	var previousWriteDeadline time.Time
 	return func(request *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+		// Limit only the cooldown wait. An admitted retry keeps its fresh SDK context.
+		waitCtx := request.Context()
+		if !previousWriteDeadline.IsZero() {
+			var cancel context.CancelFunc
+			waitCtx, cancel = context.WithDeadline(waitCtx, previousWriteDeadline)
+			defer cancel()
+		}
 		cooldownWaitStartedAt := time.Now()
-		coordinatedCooldown, cooldownGeneration, releaseCooldown, err := c.retryAfterCooldown.wait(request.Context(), method)
+		coordinatedCooldown, cooldownGeneration, releaseCooldown, err := c.retryAfterCooldown.wait(waitCtx, method)
+		defer releaseCooldown()
 		cooldownWaitDuration := time.Since(cooldownWaitStartedAt)
 		lifecycle.recordCooldownWait(cooldownWaitDuration)
+		if method != http.MethodGet {
+			if ctxErr := request.Context().Err(); ctxErr != nil {
+				err = ctxErr
+			}
+			// A timer can win before cancellation is delivered at the same deadline.
+			if deadline, ok := waitCtx.Deadline(); err == nil && ok && !time.Now().Before(deadline) {
+				err = context.DeadlineExceeded
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				// A nil response would tell the SDK to retry the error again.
+				return &http.Response{Header: http.Header{"X-Should-Retry": {"false"}}, Body: http.NoBody}, context.DeadlineExceeded
+			}
+			previousWriteDeadline, _ = request.Context().Deadline()
+		}
 		if err != nil {
 			return nil, err
 		}
-		defer releaseCooldown()
 		startedAt := time.Now()
 		retryCount := lifecycle.beginAttempt()
 
@@ -1033,12 +1064,18 @@ func (c *APIClient) requestOptions(ctx context.Context, method string, path stri
 	if version == "" {
 		version = "dev"
 	}
-	return []option.RequestOption{
+	options := []option.RequestOption{
 		option.WithHeader("User-Agent", "terraform-provider-openai/"+version),
 		option.WithMaxRetries(c.effectiveRequestMaxRetries(method)),
 		option.WithMaxRetryDelay(c.effectiveRequestTimeout()),
 		option.WithMiddleware(c.requestTelemetryMiddleware(ctx, method, path, lifecycle)),
 	}
+	// Use the SDK deadline for writes so it covers backoff and response bodies.
+	// GET timeouts remain retryable inside the SDK retry loop.
+	if method != http.MethodGet && c.RequestAttemptTimeout > 0 {
+		options = append(options, option.WithRequestTimeout(c.RequestAttemptTimeout))
+	}
+	return options
 }
 
 func (c *APIClient) Request(ctx context.Context, method string, path string, pathParams map[string]string, queryParams map[string]string, body map[string]any) (map[string]any, error) {
@@ -1139,18 +1176,33 @@ func (c *APIClient) request(ctx context.Context, method string, path string, pat
 		TimedOut:             errors.Is(err, context.DeadlineExceeded) || errors.Is(requestContext.Err(), context.DeadlineExceeded),
 	})
 	if err != nil {
-		if ctx.Err() == nil && errors.Is(requestContext.Err(), context.DeadlineExceeded) {
+		callerErr := ctx.Err()
+		attemptedWrite := method != http.MethodGet && attemptCount > 0
+		writeGuidance := ""
+		if attemptedWrite {
+			writeGuidance = "; check remote state before retrying"
+		}
+		if callerErr == nil && errors.Is(requestContext.Err(), context.DeadlineExceeded) {
 			return nil, fmt.Errorf(
-				"OpenAI API %s %s exceeded the %s retry-lifecycle timeout after %d attempt(s) (last_status_code=%d): %w",
+				"OpenAI API %s %s exceeded the %s retry-lifecycle timeout after %d attempt(s) (last_status_code=%d)%s: %w",
 				method,
 				path,
 				requestTimeout,
 				attemptCount,
 				statusCode,
+				writeGuidance,
 				context.DeadlineExceeded,
 			)
 		}
-		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		callerTimedOutDuringWrite := attemptedWrite && errors.Is(callerErr, context.DeadlineExceeded)
+		if callerTimedOutDuringWrite || (callerErr == nil && errors.Is(err, context.DeadlineExceeded)) {
+			// Transport timeouts can also match DeadlineExceeded before the SDK deadline.
+			if method != http.MethodGet {
+				return nil, fmt.Errorf(
+					"OpenAI API %s %s timed out after %d attempt(s) (last_status_code=%d)%s: %w",
+					method, path, attemptCount, statusCode, writeGuidance, context.DeadlineExceeded,
+				)
+			}
 			return nil, fmt.Errorf(
 				"OpenAI API %s %s exhausted %d attempt(s) after per-attempt timeouts within the %s retry lifecycle (last_status_code=%d): %w",
 				method,

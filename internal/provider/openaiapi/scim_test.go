@@ -3,16 +3,82 @@
 package openaiapi
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	openai "github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/option"
 )
+
+type policyTimeoutTransport struct {
+	cooldown string
+	puts     int
+}
+
+func (tr *policyTimeoutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodGet {
+		return &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"X-Should-Retry": {"false"}, "Retry-After-Ms": {tr.cooldown}},
+			Body:       http.NoBody,
+			Request:    req,
+		}, nil
+	}
+	tr.puts++
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+func TestWorkspacePolicyPutTimeout(t *testing.T) {
+	const workspace = "11111111-1111-4111-8111-111111111111"
+	revision := `"ps1-` + strings.Repeat("a", 64) + `"`
+	for _, tc := range []struct {
+		name, cooldown string
+		wantPuts       int
+	}{
+		{"cooldown exceeds deadline", "500", 0},
+		{"cooldown ends at deadline", "100", 0},
+		{"PUT started", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// Workspace requests install their own HTTP client with the default transport.
+				tr := &policyTimeoutTransport{cooldown: tc.cooldown}
+				previous := http.DefaultTransport
+				http.DefaultTransport = tr
+				defer func() { http.DefaultTransport = previous }()
+				client := &APIClient{
+					Client:                openai.NewClient(option.WithAPIKey("synthetic"), option.WithBaseURL("https://example.invalid/v1/")),
+					RequestAttemptTimeout: 100 * time.Millisecond,
+				}
+				if tc.cooldown != "" {
+					if _, err := client.WorkspaceGroup(t.Context(), workspace, "first"); err == nil {
+						t.Fatal("expected a rate-limited group read")
+					}
+				}
+				_, _, err := client.PutWorkspacePolicy(t.Context(), workspace, revision, PolicyLayers{{}})
+				if tr.puts != tc.wantPuts {
+					t.Fatalf("got %d PUTs, want %d", tr.puts, tc.wantPuts)
+				}
+				if tc.wantPuts == 0 {
+					if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnconfirmedPolicy) || strings.Contains(err.Error(), "HTTP 0") {
+						t.Fatalf("expected a timeout before sending the policy, got %v", err)
+					}
+				} else if !errors.Is(err, ErrUnconfirmedPolicy) {
+					t.Fatalf("expected an unconfirmed save, got %v", err)
+				}
+			})
+		})
+	}
+}
 
 func TestWorkspaceSCIMGuard(t *testing.T) {
 	const workspace = "11111111-1111-4111-8111-111111111111"

@@ -1170,6 +1170,19 @@ func TestRequestRecordsUnknownMutationResponseBytes(t *testing.T) {
 	}
 }
 
+func TestRequestAttemptTimeout(t *testing.T) {
+	client := &APIClient{RequestAttemptTimeout: 90 * time.Second}
+	if got := client.effectiveRequestAttemptTimeout(); got != 90*time.Second {
+		t.Fatalf("configured GET attempt timeout = %s, want 90s", got)
+	}
+	if got := (&APIClient{}).effectiveRequestAttemptTimeout(); got != 30*time.Second {
+		t.Fatalf("default GET attempt timeout = %s, want 30s", got)
+	}
+	if got := client.effectiveRequestTimeout(); got != 5*time.Minute {
+		t.Fatalf("request budget = %s, want 5m", got)
+	}
+}
+
 // Keep stalled handlers open until test cleanup. Returning on request cancellation
 // can send an empty response before the client observes its deadline.
 func TestRequestRetriesTimedOutGETAttempt(t *testing.T) {
@@ -1192,7 +1205,7 @@ func TestRequestRetriesTimedOutGETAttempt(t *testing.T) {
 		ProviderVersion:       "test",
 		Client:                newTestClient(server),
 		requestTimeout:        2 * time.Second,
-		requestAttemptTimeout: 200 * time.Millisecond,
+		RequestAttemptTimeout: 200 * time.Millisecond,
 		slowRequestThreshold:  2 * time.Second,
 		requestMaxRetries:     &maxRetries,
 		requestObserver: func(observation requestObservation) {
@@ -1258,7 +1271,7 @@ func TestRequestRetriesTimedOutGETResponseBody(t *testing.T) {
 		ProviderVersion:       "test",
 		Client:                newTestClient(server),
 		requestTimeout:        2 * time.Second,
-		requestAttemptTimeout: 200 * time.Millisecond,
+		RequestAttemptTimeout: 200 * time.Millisecond,
 		slowRequestThreshold:  2 * time.Second,
 		requestMaxRetries:     &maxRetries,
 	}
@@ -1311,7 +1324,7 @@ func TestRequestPreservesRetryAfterWhenGETResponseBodyTimesOut(t *testing.T) {
 		ProviderVersion:       "test",
 		Client:                newTestClient(server),
 		requestTimeout:        2 * time.Second,
-		requestAttemptTimeout: 200 * time.Millisecond,
+		RequestAttemptTimeout: 200 * time.Millisecond,
 		slowRequestThreshold:  2 * time.Second,
 		requestMaxRetries:     &maxRetries,
 	}
@@ -1358,7 +1371,7 @@ func TestRequestKeepsGETAttemptContextThroughResponseBody(t *testing.T) {
 		ProviderVersion:       "test",
 		Client:                newTestClient(server),
 		requestTimeout:        time.Second,
-		requestAttemptTimeout: 100 * time.Millisecond,
+		RequestAttemptTimeout: 100 * time.Millisecond,
 		slowRequestThreshold:  time.Second,
 		requestMaxRetries:     &maxRetries,
 	}
@@ -1392,7 +1405,7 @@ func TestRequestReportsExhaustedGETAttemptTimeouts(t *testing.T) {
 		ProviderVersion:       "test",
 		Client:                newTestClient(server),
 		requestTimeout:        time.Second,
-		requestAttemptTimeout: 200 * time.Millisecond,
+		RequestAttemptTimeout: 200 * time.Millisecond,
 		slowRequestThreshold:  time.Second,
 		requestMaxRetries:     &maxRetries,
 	}
@@ -1418,28 +1431,29 @@ func TestRequestReportsExhaustedGETAttemptTimeouts(t *testing.T) {
 	}
 }
 
-func TestRequestDoesNotApplyAttemptTimeoutToMutation(t *testing.T) {
+func TestRequestOmitsMutationAttemptTimeoutByDefault(t *testing.T) {
 	var calls atomic.Int64
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		time.Sleep(25 * time.Millisecond)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": "group-1"})
 	}))
 	t.Cleanup(server.Close)
 
-	maxRetries := 1
-	client := &APIClient{
-		ProviderVersion:       "test",
-		Client:                newTestClient(server),
-		requestTimeout:        time.Second,
-		requestAttemptTimeout: time.Millisecond,
-		slowRequestThreshold:  time.Second,
-		requestMaxRetries:     &maxRetries,
-	}
+	// A 30s GET deadline would shorten the caller's one-minute deadline.
+	deadline := time.Now().Add(time.Minute)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	client := &APIClient{Client: newTestClient(server)}
+	client.Client.Options = append(client.Client.Options, option.WithMiddleware(func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+		if got, ok := req.Context().Deadline(); !ok || !got.Equal(deadline) {
+			t.Errorf("write deadline = %v, want caller deadline %v", got, deadline)
+		}
+		return next(req)
+	}))
 
 	if _, err := client.Request(
-		context.Background(),
+		ctx,
 		http.MethodPost,
 		"/organization/projects/{project_id}/groups",
 		map[string]string{"project_id": "project-1"},
@@ -1450,6 +1464,319 @@ func TestRequestDoesNotApplyAttemptTimeoutToMutation(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("expected one mutation request, got %d calls", calls.Load())
+	}
+}
+
+func TestRequestLifecycleTimeoutWriteGuidance(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		method         string
+		attemptTimeout time.Duration
+		cooldown       time.Duration
+		wantCalls      int
+		wantGuidance   bool
+	}{
+		{name: "write with matching deadlines", method: http.MethodPost, attemptTimeout: 5 * time.Minute, wantCalls: 1, wantGuidance: true},
+		{name: "write with default timeout", method: http.MethodPost, wantCalls: 1, wantGuidance: true},
+		{name: "write blocked by cooldown", method: http.MethodPost, cooldown: 6 * time.Minute},
+		{name: "read", method: http.MethodGet, attemptTimeout: 5 * time.Minute, wantCalls: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				transport := retryDelayHTTPClient(func(request *http.Request) (*http.Response, error) {
+					calls++
+					<-request.Context().Done()
+					return nil, request.Context().Err()
+				})
+				client := &APIClient{
+					Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://example.invalid/v1/"), option.WithHTTPClient(transport)),
+					RequestAttemptTimeout: test.attemptTimeout,
+				}
+				if test.cooldown > 0 {
+					client.retryAfterCooldown.until = time.Now().Add(test.cooldown)
+				}
+				_, err := client.Request(context.Background(), test.method, "/organization/groups", nil, nil, nil)
+				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "retry-lifecycle timeout") {
+					t.Fatalf("expected an overall request timeout, got %v", err)
+				}
+				if calls != test.wantCalls {
+					t.Errorf("HTTP attempts = %d, want %d", calls, test.wantCalls)
+				}
+				if strings.Contains(err.Error(), "check remote state before retrying") != test.wantGuidance {
+					t.Errorf("want write guidance = %t, got %v", test.wantGuidance, err)
+				}
+			})
+		})
+	}
+}
+
+func TestRequestWriteTransportTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := retryDelayHTTPClient(func(request *http.Request) (*http.Response, error) {
+			// Simulate a dial deadline expiring while the SDK attempt is still active.
+			dial, cancel := context.WithTimeout(request.Context(), time.Millisecond)
+			defer cancel()
+			<-dial.Done()
+			if err := request.Context().Err(); err != nil {
+				t.Fatalf("attempt already expired: %v", err)
+			}
+			return nil, dial.Err()
+		})
+		client := &APIClient{
+			Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://example.invalid/v1/"), option.WithHTTPClient(transport)),
+			RequestAttemptTimeout: 90 * time.Second,
+		}
+		_, err := client.RequestWithoutRetries(context.Background(), http.MethodPost, "/organization/groups", nil, nil, nil)
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "check remote state before retrying") {
+			t.Fatalf("expected a timeout with write guidance, got %v", err)
+		}
+		if strings.Contains(err.Error(), "request_timeout") || strings.Contains(err.Error(), "retry-lifecycle timeout") {
+			t.Fatalf("transport timeout attributed to a provider deadline: %v", err)
+		}
+	})
+}
+
+func TestRequestWriteAttemptTimeout(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				transport := retryDelayHTTPClient(func(request *http.Request) (*http.Response, error) {
+					<-request.Context().Done()
+					return nil, request.Context().Err()
+				})
+				const timeout = 200 * time.Millisecond
+				client := &APIClient{
+					Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://example.invalid/v1/"), option.WithHTTPClient(transport)),
+					RequestAttemptTimeout: timeout,
+				}
+				start := time.Now()
+				_, err := client.Request(context.Background(), method, "/organization/groups", nil, nil, nil)
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("expected a write deadline, got %v", err)
+				}
+				if elapsed := time.Since(start); elapsed != timeout {
+					t.Fatalf("write took %s, want %s", elapsed, timeout)
+				}
+			})
+		})
+	}
+}
+
+func TestRequestWriteBeforeSend(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		callerTimeout time.Duration
+		cooldown      bool
+		wantErr       error
+	}{
+		{name: "cooldown ends at deadline", callerTimeout: time.Second, cooldown: true, wantErr: context.DeadlineExceeded},
+		{name: "already expired", callerTimeout: 0, wantErr: context.DeadlineExceeded},
+		{name: "already canceled", callerTimeout: time.Second, wantErr: context.Canceled},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const timeout = 100 * time.Millisecond
+				calls, attempts := 0, -1
+				transport := retryDelayHTTPClient(func(request *http.Request) (*http.Response, error) {
+					calls++
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader("{}")), Request: request}, nil
+				})
+				client := &APIClient{
+					Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://example.invalid/v1/"), option.WithHTTPClient(transport)),
+					RequestAttemptTimeout: timeout,
+					requestObserver: func(observation requestObservation) {
+						if observation.Phase == requestObservationLifecycle {
+							attempts = observation.AttemptCount
+						}
+					},
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), test.callerTimeout)
+				defer cancel()
+				if test.cooldown {
+					client.retryAfterCooldown.observeResponse(&http.Response{
+						StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After-Ms": {"100"}},
+					}, time.Now(), false, 0)
+				}
+				if test.wantErr == context.Canceled {
+					cancel()
+				}
+				_, err := client.Request(ctx, http.MethodPost, "/organization/groups", nil, nil, nil)
+				if calls != 0 || attempts != 0 || !errors.Is(err, test.wantErr) || strings.Contains(err.Error(), "check remote state") {
+					t.Fatalf("expected no POST and %v without write guidance, got %d calls, %d attempts: %v", test.wantErr, calls, attempts, err)
+				}
+			})
+		})
+	}
+}
+
+func TestRequestWriteRetryDeadline(t *testing.T) {
+	for _, test := range []struct {
+		delayMs    int
+		cooldownMs int
+		wantRetry  bool
+	}{
+		{49, 0, true},
+		{50, 0, false},
+		{51, 0, false},
+		{49, 500, false},
+		{40, 39, true},
+	} {
+		t.Run(fmt.Sprintf("backoff_%dms_cooldown_%dms", test.delayMs, test.cooldownMs), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const timeout = 100 * time.Millisecond
+				calls := 0
+				transport := retryDelayHTTPClient(func(request *http.Request) (*http.Response, error) {
+					calls++
+					header := http.Header{"Content-Type": {"application/json"}}
+					status := http.StatusOK
+					if calls == 1 {
+						time.Sleep(50 * time.Millisecond)
+						status = http.StatusServiceUnavailable
+						header.Set("Retry-After-Ms", fmt.Sprint(test.delayMs))
+					} else {
+						// A retry admitted at 99ms must keep its fresh SDK deadline.
+						time.Sleep(2 * time.Millisecond)
+						if err := request.Context().Err(); err != nil {
+							t.Fatalf("retry lost its fresh deadline: %v", err)
+						}
+					}
+					return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader("{}")), Request: request}, nil
+				})
+				client := &APIClient{
+					Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://example.invalid/v1/"), option.WithHTTPClient(transport)),
+					RequestAttemptTimeout: timeout,
+				}
+				if test.cooldownMs > 0 {
+					time.AfterFunc(60*time.Millisecond, func() {
+						client.retryAfterCooldown.observeResponse(&http.Response{
+							StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After-Ms": {fmt.Sprint(test.cooldownMs)}},
+						}, time.Now(), false, 0)
+					})
+				}
+				start := time.Now()
+				_, err := client.Request(context.Background(), http.MethodPost, "/organization/groups", nil, nil, map[string]any{"name": "test"})
+				elapsed := time.Since(start)
+				if test.wantRetry {
+					if err != nil || calls != 2 || elapsed != 101*time.Millisecond {
+						t.Fatalf("expected a successful retry finishing at 101ms, got %d calls in %s: %v", calls, elapsed, err)
+					}
+					return
+				}
+				if calls != 1 || elapsed != timeout || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "check remote state before retrying") {
+					t.Fatalf("expected one POST and a deadline with write guidance, got %d calls in %s: %v", calls, elapsed, err)
+				}
+			})
+		})
+	}
+}
+
+func TestRequestWriteCallerDeadline(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		cancel       bool
+		cooldown     bool
+		wantErr      error
+		wantCalls    int
+		wantGuidance bool
+	}{
+		{name: "deadline during write", wantErr: context.DeadlineExceeded, wantCalls: 1, wantGuidance: true},
+		{name: "explicit cancellation", cancel: true, wantErr: context.Canceled, wantCalls: 1},
+		{name: "deadline before send", cooldown: true, wantErr: context.DeadlineExceeded},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				calls := 0
+				transport := retryDelayHTTPClient(func(request *http.Request) (*http.Response, error) {
+					calls++
+					if test.cancel {
+						cancel()
+					}
+					<-request.Context().Done()
+					return nil, request.Context().Err()
+				})
+				client := &APIClient{
+					Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://example.invalid/v1/"), option.WithHTTPClient(transport)),
+					RequestAttemptTimeout: 90 * time.Second,
+				}
+				if test.cooldown {
+					client.retryAfterCooldown.until = time.Now().Add(time.Minute)
+				}
+				_, err := client.Request(ctx, http.MethodPost, "/organization/groups", nil, nil, nil)
+				if !errors.Is(err, test.wantErr) || calls != test.wantCalls {
+					t.Fatalf("got %d calls and %v, want %d calls and %v", calls, err, test.wantCalls, test.wantErr)
+				}
+				if strings.Contains(err.Error(), "check remote state before retrying") != test.wantGuidance || strings.Contains(err.Error(), "retry-lifecycle timeout") {
+					t.Fatalf("unexpected caller diagnostic: %v", err)
+				}
+			})
+		})
+	}
+}
+
+func TestRequestWriteResponseBodyTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 200 * time.Millisecond
+		calls := 0
+		transport := retryDelayHTTPClient(func(request *http.Request) (*http.Response, error) {
+			calls++
+			body, writer := io.Pipe()
+			context.AfterFunc(request.Context(), func() {
+				_ = writer.CloseWithError(request.Context().Err())
+			})
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       body,
+				Request:    request,
+			}, nil
+		})
+		client := &APIClient{
+			Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://example.invalid/v1/"), option.WithHTTPClient(transport)),
+			RequestAttemptTimeout: timeout,
+			requestTimeout:        3 * time.Second,
+		}
+		start := time.Now()
+		_, err := client.Request(context.Background(), http.MethodPatch, "/organization/groups/group-test", nil, nil, nil)
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "check remote state before retrying") {
+			t.Fatalf("expected a deadline with write guidance, got %v", err)
+		}
+		if elapsed := time.Since(start); elapsed != timeout || calls != 1 {
+			t.Fatalf("expected one PATCH in %s, got %d calls in %s", timeout, calls, elapsed)
+		}
+	})
+}
+
+func TestRequestMutationTimeoutDoesNotReplayWrite(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			var calls atomic.Int64
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				if method == http.MethodPatch {
+					// The deadline must also cover a stalled body after success headers.
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+				}
+				<-t.Context().Done()
+			}))
+			t.Cleanup(server.Close)
+			client := &APIClient{
+				Client:                newTestClient(server),
+				RequestAttemptTimeout: 200 * time.Millisecond,
+				requestTimeout:        3 * time.Second,
+			}
+			_, err := client.Request(context.Background(), method, "/organization/groups", nil, nil, map[string]any{"name": "test"})
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "check remote state") {
+				t.Fatalf("expected an attempt deadline before the retry budget, got %v", err)
+			}
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("expected a single write, got %d", got)
+			}
+		})
 	}
 }
 
@@ -1503,10 +1830,11 @@ func TestRequestKeepsDefaultRetryBudgetForMutations(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	client := &APIClient{
-		ProviderVersion:      "test",
-		Client:               newTestClient(server),
-		requestTimeout:       time.Second,
-		slowRequestThreshold: time.Second,
+		ProviderVersion:       "test",
+		Client:                newTestClient(server),
+		RequestAttemptTimeout: 500 * time.Millisecond,
+		requestTimeout:        time.Second,
+		slowRequestThreshold:  time.Second,
 	}
 
 	if _, err := client.Request(context.Background(), http.MethodDelete, "/organization/groups/{group_id}", map[string]string{"group_id": "group-1"}, nil, nil); err == nil {
