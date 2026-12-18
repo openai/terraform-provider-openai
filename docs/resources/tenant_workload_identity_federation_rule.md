@@ -3,13 +3,13 @@
 page_title: "openai_tenant_workload_identity_federation_rule Resource - openai"
 subcategory: ""
 description: |-
-  Beta. Map an external identity to an existing principal in a ChatGPT workspace or to an existing project service account in an API organization. Exactly one destination is required. Destinations must already be linked to the tenant. A tenant identity provider currently supports one API organization and multiple ChatGPT workspaces. Terraform needs tenant.workload_identity.read and tenant.workload_identity.write to manage this resource.
+  Beta. Map an external identity to an existing principal in a ChatGPT workspace or to an existing project service account in an API organization. Each rule targets one workspace or API organization already linked to the tenant. Create a separate rule for each destination and principal. Terraform needs tenant.workload_identity.read and tenant.workload_identity.write to manage this resource.
   Authentication: Set the tenant_admin_api_key provider attribute or OPENAI_TENANT_ADMIN_KEY environment variable for the tenant API audience; with a custom tenant_base_url, set the tenant_admin_api_key provider attribute explicitly.
 ---
 
 # openai_tenant_workload_identity_federation_rule (Resource)
 
-Beta. Map an external identity to an existing principal in a ChatGPT workspace or to an existing project service account in an API organization. Exactly one destination is required. Destinations must already be linked to the tenant. A tenant identity provider currently supports one API organization and multiple ChatGPT workspaces. Terraform needs tenant.workload_identity.read and tenant.workload_identity.write to manage this resource.
+Beta. Map an external identity to an existing principal in a ChatGPT workspace or to an existing project service account in an API organization. Each rule targets one workspace or API organization already linked to the tenant. Create a separate rule for each destination and principal. Terraform needs tenant.workload_identity.read and tenant.workload_identity.write to manage this resource.
 
 Authentication: Set the tenant_admin_api_key provider attribute or OPENAI_TENANT_ADMIN_KEY environment variable for the tenant API audience; with a custom tenant_base_url, set the tenant_admin_api_key provider attribute explicitly.
 
