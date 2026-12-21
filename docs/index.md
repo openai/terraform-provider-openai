@@ -97,12 +97,16 @@ eligible for the configured `base_url`. A custom origin can receive this key on
 organization requests even if you omit `admin_api_key`.
 
 Platform Admin and project requests can also send routing headers to a
-custom `base_url`, even when you omit both IDs from the provider block.
+custom `base_url`. If you omit an ID or leave it blank, the SDK can still
+send the value from the environment.
 
-- `OpenAI-Organization` uses `organization` or, if omitted, `OPENAI_ORG_ID`.
-- `OpenAI-Project` uses `project` or, if omitted, `OPENAI_PROJECT_ID`.
+- `OpenAI-Organization` uses `organization` or, if omitted or blank, `OPENAI_ORG_ID`.
+- `OpenAI-Project` uses `project` or, if omitted or blank, `OPENAI_PROJECT_ID`.
 
-Workspace and tenant requests send neither header.
+Workspace and tenant requests send neither routing header. All four clients
+can send other headers from `OPENAI_CUSTOM_HEADERS` to custom origins.
+Before running a plan, review these headers for secrets such as gateway
+tokens, or unset `OPENAI_CUSTOM_HEADERS` if you don't need them.
 
 The origin consists of the scheme, host, and port. Changing only the path
 keeps the same origin. Custom remote origins must use HTTPS, and redirects
