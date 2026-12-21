@@ -71,27 +71,46 @@ into an organization credential.
 
 ### Custom API origins
 
-`OPENAI_API_KEY` is used only with the default OpenAI API origin. When setting a
-custom `base_url`, set `api_key` explicitly to authorize sending the project
-credential to that origin.
+When `terraform plan` refreshes resources or reads data sources, it can send
+credentials to the configured endpoint **before anyone approves the apply**.
+In automation, pin each endpoint to a trusted URL. Before running a plan with
+secrets, review who can change the Terraform configuration or supply inputs
+that select an endpoint. If the URL must vary, restrict it to an allowlist.
 
-For backward compatibility, `OPENAI_ADMIN_KEY` remains eligible for the
-configured `base_url`. Only allow trusted Terraform configuration to choose a
-custom origin when an Admin key is injected by the runtime. Explicit credential
-attributes likewise authorize sending that credential to the configured
-origin. Custom remote origins must use HTTPS, and redirects remain restricted
-to the configured origin.
+A credential passed through a Terraform variable counts as an **explicit
+provider credential**. For example, `api_key = var.api_key` authorizes the
+provider to send the project key to a custom `base_url`, even when the value
+comes from a protected variable or `TF_VAR_api_key`. Marking the variable
+`sensitive` or `ephemeral` does not restrict where the provider sends it.
 
-`OPENAI_TENANT_ADMIN_KEY` is used only with the default OpenAI API origin.
-Use `tenant_base_url` to override the tenant API endpoint. For a custom
-origin, set `tenant_admin_api_key` explicitly to authorize sending the
-tenant credential there. Organization and project settings do not select
-the tenant for these requests.
+When the provider reads credentials directly from the environment, it limits
+these three credentials to their default origins.
 
-Workspace operations use `https://api.chatgpt.com/v1`. Set `workspace_base_url`
-to override it. `OPENAI_WORKSPACE_ADMIN_KEY` is limited to the default origin;
-for a custom origin, explicitly set `workspace_admin_api_key`. Workspace
-requests do not send Platform organization or project headers.
+| Environment variable | Default endpoint | For a custom origin |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | `https://api.openai.com/v1` | Set `api_key` for `base_url` |
+| `OPENAI_WORKSPACE_ADMIN_KEY` | `https://api.chatgpt.com/v1` | Set `workspace_admin_api_key` for `workspace_base_url` |
+| `OPENAI_TENANT_ADMIN_KEY` | `https://api.openai.com/v1` | Set `tenant_admin_api_key` for `tenant_base_url` |
+
+**Admin key exception.** For backward compatibility, `OPENAI_ADMIN_KEY` remains
+eligible for the configured `base_url`. A custom origin can receive this key on
+organization requests even if you omit `admin_api_key`.
+
+Platform Admin and project requests can also send routing headers to a
+custom `base_url`. If you omit an ID or leave it blank, the SDK can still
+send the value from the environment.
+
+- `OpenAI-Organization` uses `organization` or, if omitted or blank, `OPENAI_ORG_ID`.
+- `OpenAI-Project` uses `project` or, if omitted or blank, `OPENAI_PROJECT_ID`.
+
+Workspace and tenant requests send neither routing header. All four clients
+can send other headers from `OPENAI_CUSTOM_HEADERS` to custom origins.
+Before running a plan, review these headers for secrets such as gateway
+tokens, or unset `OPENAI_CUSTOM_HEADERS` if you don't need them.
+
+The origin consists of the scheme, host, and port. Changing only the path
+keeps the same origin. Custom remote origins must use HTTPS, and redirects
+must stay on the configured origin.
 
 ### ChatGPT workspace policy (preview)
 
