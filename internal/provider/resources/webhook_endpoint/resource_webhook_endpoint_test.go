@@ -18,8 +18,8 @@ import (
 	schemavalidator "github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	openai "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	openaiapi "github.com/openai/terraform-provider-openai/internal/provider/openaiapi"
 )
 
@@ -45,6 +45,7 @@ func webhookEndpointResource(t *testing.T, baseURL string) *WebhookEndpointResou
 		Client: openai.NewClient(
 			option.WithAPIKey(webhookTestAPIKey),
 			option.WithBaseURL(baseURL+"/v1/"),
+			option.WithUnsafeAllowHTTP(),
 		),
 	})
 	var response frameworkresource.ConfigureResponse

@@ -26,25 +26,30 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
-	openai "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 )
 
 type APIClient struct {
-	AdminAPIKey        string
-	APIKey             string
-	BaseURL            string
-	Organization       string
-	Project            string
-	ProviderVersion    string
-	Client             openai.Client
-	responseCache      responseCache
-	retryAfterCooldown retryAfterCooldown
+	AdminAPIKey                   string
+	APIKey                        string
+	WorkspaceAdminAPIKey          string
+	TenantAdminAPIKey             string
+	WorkspaceRequiredScimGroupIDs []string
+	BaseURL                       string
+	WorkspaceBaseURL              string
+	TenantBaseURL                 string
+	Organization                  string
+	Project                       string
+	RequestAttemptTimeout         time.Duration
+	ProviderVersion               string
+	Client                        openai.Client
+	responseCache                 responseCache
+	retryAfterCooldown            retryAfterCooldown
 
 	// The following fields are test hooks. Provider operation uses the bounded
 	// defaults below.
 	requestTimeout            time.Duration
-	requestAttemptTimeout     time.Duration
 	slowRequestThreshold      time.Duration
 	maxResponseBytes          int64
 	maxPaginatedResponseBytes int64
@@ -429,9 +434,59 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
 }
 
+func IsAPIError(err error, status int, codes ...string) bool {
+	var apiErr *openai.Error
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != status {
+		return false
+	}
+	for _, code := range codes {
+		if apiErr.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+func IsAPIErrorWithParam(err error, status int, param string, codes ...string) bool {
+	var apiErr *openai.Error
+	return errors.As(err, &apiErr) && apiErr.Param == param && IsAPIError(err, status, codes...)
+}
+
 func IsNotFoundMessage(err error, message string) bool {
 	var apiErr *openai.Error
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && apiErr.Message == message
+}
+
+func IsNotFoundMessageOrDetail(err error, message string) bool {
+	var apiErr *openai.Error
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+		return false
+	}
+	if apiErr.Message != "" {
+		return apiErr.Message == message
+	}
+	if apiErr.RawJSON() != "" || apiErr.Response == nil || apiErr.Response.Body == nil {
+		return false
+	}
+	return hasExactErrorDetail(apiErr.Response, message)
+}
+
+func hasExactErrorDetail(response *http.Response, message string) bool {
+	// The SDK keeps the full response body, but only decodes the nested error.
+	const maxErrorDetailBytes = 16 << 10
+	body := response.Body
+	data, err := io.ReadAll(io.LimitReader(body, maxErrorDetailBytes+1))
+	response.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(data), body), body}
+	if err != nil || len(data) > maxErrorDetailBytes {
+		return false
+	}
+	var envelope struct {
+		Detail string `json:"detail"`
+	}
+	return json.Unmarshal(data, &envelope) == nil && envelope.Detail == message
 }
 
 func ValidatePathParameter(name string, value string) error {
@@ -549,6 +604,7 @@ type requestLifecycleState struct {
 type retryAfterCooldown struct {
 	mu          sync.Mutex
 	until       time.Time
+	writeUntil  time.Time
 	generation  uint64
 	releaseOnce sync.Once
 	releaseGate chan struct{}
@@ -605,6 +661,14 @@ func (c *retryAfterCooldown) observeResponse(response *http.Response, now time.T
 	defer c.mu.Unlock()
 	if ok {
 		until := now.Add(delay)
+		// A stop delays later writes only. Leave the shared generation
+		// alone so an in-flight success can finish the read cooldown.
+		if values := response.Header.Values("X-Should-Retry"); len(values) == 1 && values[0] == "false" {
+			if until.After(c.writeUntil) {
+				c.writeUntil = until
+			}
+			return
+		}
 		if until.After(c.until) {
 			c.until = until
 		}
@@ -616,7 +680,19 @@ func (c *retryAfterCooldown) observeResponse(response *http.Response, now time.T
 		response.StatusCode != http.StatusTooManyRequests &&
 		c.generation == generation {
 		c.until = time.Time{}
+		if !c.writeUntil.After(now) {
+			c.writeUntil = time.Time{}
+		}
 	}
+}
+
+func (c *retryAfterCooldown) deadline(method string) (time.Time, uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if method != http.MethodGet && c.writeUntil.After(c.until) {
+		return c.writeUntil, c.generation
+	}
+	return c.until, c.generation
 }
 
 func (c *retryAfterCooldown) acquireDelayedRelease(ctx context.Context) (func(), error) {
@@ -644,14 +720,11 @@ func (c *retryAfterCooldown) acquireDelayedRelease(ctx context.Context) (func(),
 	}
 }
 
-func (c *retryAfterCooldown) wait(ctx context.Context) (bool, uint64, func(), error) {
+func (c *retryAfterCooldown) wait(ctx context.Context, method string) (bool, uint64, func(), error) {
 	coordinated := false
 	var generation uint64
 	for {
-		c.mu.Lock()
-		until := c.until
-		currentGeneration := c.generation
-		c.mu.Unlock()
+		until, currentGeneration := c.deadline(method)
 		if until.IsZero() {
 			if !coordinated {
 				return false, 0, func() {}, nil
@@ -677,10 +750,7 @@ func (c *retryAfterCooldown) wait(ctx context.Context) (bool, uint64, func(), er
 		if err != nil {
 			return true, generation, func() {}, err
 		}
-		c.mu.Lock()
-		until = c.until
-		generation = c.generation
-		c.mu.Unlock()
+		until, generation = c.deadline(method)
 		if !until.IsZero() && time.Until(until) > 0 {
 			release()
 			continue
@@ -748,9 +818,17 @@ func (c *APIClient) effectiveRequestTimeout() time.Duration {
 	return defaultRequestTimeout
 }
 
+func ParseRequestTimeout(value string) (time.Duration, error) {
+	timeout, err := time.ParseDuration(value)
+	if err != nil || timeout <= 0 || timeout > defaultRequestTimeout {
+		return 0, fmt.Errorf("request_timeout must be a positive duration no greater than %s, for example 90s", defaultRequestTimeout)
+	}
+	return timeout, nil
+}
+
 func (c *APIClient) effectiveRequestAttemptTimeout() time.Duration {
-	if c.requestAttemptTimeout > 0 {
-		return c.requestAttemptTimeout
+	if c.RequestAttemptTimeout > 0 {
+		return c.RequestAttemptTimeout
 	}
 	return defaultRequestAttemptTimeout
 }
@@ -816,7 +894,7 @@ func (c *APIClient) requestObservationErrorMessage(observation requestObservatio
 	case observation.Phase == requestObservationLifecycle && observation.Outcome == requestOutcomeRequestError:
 		return "OpenAI API retry lifecycle failed during request transport or response decoding", true
 	case observation.Phase == requestObservationLifecycle && observation.Outcome == requestOutcomeAPIError && (observation.StatusCode == http.StatusTooManyRequests || observation.StatusCode >= http.StatusInternalServerError):
-		return "OpenAI API retry lifecycle ended with a terminal retryable API error", true
+		return "OpenAI API retry lifecycle ended with a terminal API error", true
 	default:
 		return "", false
 	}
@@ -889,15 +967,38 @@ func (c *APIClient) recordPaginationObservation(ctx context.Context, observation
 }
 
 func (c *APIClient) requestTelemetryMiddleware(ctx context.Context, method string, path string, lifecycle *requestLifecycleState) option.Middleware {
+	// The SDK invokes this middleware once per attempt, serially for each request.
+	var previousWriteDeadline time.Time
 	return func(request *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+		// Limit only the cooldown wait. An admitted retry keeps its fresh SDK context.
+		waitCtx := request.Context()
+		if !previousWriteDeadline.IsZero() {
+			var cancel context.CancelFunc
+			waitCtx, cancel = context.WithDeadline(waitCtx, previousWriteDeadline)
+			defer cancel()
+		}
 		cooldownWaitStartedAt := time.Now()
-		coordinatedCooldown, cooldownGeneration, releaseCooldown, err := c.retryAfterCooldown.wait(request.Context())
+		coordinatedCooldown, cooldownGeneration, releaseCooldown, err := c.retryAfterCooldown.wait(waitCtx, method)
+		defer releaseCooldown()
 		cooldownWaitDuration := time.Since(cooldownWaitStartedAt)
 		lifecycle.recordCooldownWait(cooldownWaitDuration)
+		if method != http.MethodGet {
+			if ctxErr := request.Context().Err(); ctxErr != nil {
+				err = ctxErr
+			}
+			// A timer can win before cancellation is delivered at the same deadline.
+			if deadline, ok := waitCtx.Deadline(); err == nil && ok && !time.Now().Before(deadline) {
+				err = context.DeadlineExceeded
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				// A nil response would tell the SDK to retry the error again.
+				return &http.Response{Header: http.Header{"X-Should-Retry": {"false"}}, Body: http.NoBody}, context.DeadlineExceeded
+			}
+			previousWriteDeadline, _ = request.Context().Deadline()
+		}
 		if err != nil {
 			return nil, err
 		}
-		defer releaseCooldown()
 		startedAt := time.Now()
 		retryCount := lifecycle.beginAttempt()
 
@@ -963,12 +1064,18 @@ func (c *APIClient) requestOptions(ctx context.Context, method string, path stri
 	if version == "" {
 		version = "dev"
 	}
-	return []option.RequestOption{
+	options := []option.RequestOption{
 		option.WithHeader("User-Agent", "terraform-provider-openai/"+version),
 		option.WithMaxRetries(c.effectiveRequestMaxRetries(method)),
 		option.WithMaxRetryDelay(c.effectiveRequestTimeout()),
 		option.WithMiddleware(c.requestTelemetryMiddleware(ctx, method, path, lifecycle)),
 	}
+	// Use the SDK deadline for writes so it covers backoff and response bodies.
+	// GET timeouts remain retryable inside the SDK retry loop.
+	if method != http.MethodGet && c.RequestAttemptTimeout > 0 {
+		options = append(options, option.WithRequestTimeout(c.RequestAttemptTimeout))
+	}
+	return options
 }
 
 func (c *APIClient) Request(ctx context.Context, method string, path string, pathParams map[string]string, queryParams map[string]string, body map[string]any) (map[string]any, error) {
@@ -1069,18 +1176,33 @@ func (c *APIClient) request(ctx context.Context, method string, path string, pat
 		TimedOut:             errors.Is(err, context.DeadlineExceeded) || errors.Is(requestContext.Err(), context.DeadlineExceeded),
 	})
 	if err != nil {
-		if ctx.Err() == nil && errors.Is(requestContext.Err(), context.DeadlineExceeded) {
+		callerErr := ctx.Err()
+		attemptedWrite := method != http.MethodGet && attemptCount > 0
+		writeGuidance := ""
+		if attemptedWrite {
+			writeGuidance = "; check remote state before retrying"
+		}
+		if callerErr == nil && errors.Is(requestContext.Err(), context.DeadlineExceeded) {
 			return nil, fmt.Errorf(
-				"OpenAI API %s %s exceeded the %s retry-lifecycle timeout after %d attempt(s) (last_status_code=%d): %w",
+				"OpenAI API %s %s exceeded the %s retry-lifecycle timeout after %d attempt(s) (last_status_code=%d)%s: %w",
 				method,
 				path,
 				requestTimeout,
 				attemptCount,
 				statusCode,
+				writeGuidance,
 				context.DeadlineExceeded,
 			)
 		}
-		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		callerTimedOutDuringWrite := attemptedWrite && errors.Is(callerErr, context.DeadlineExceeded)
+		if callerTimedOutDuringWrite || (callerErr == nil && errors.Is(err, context.DeadlineExceeded)) {
+			// Transport timeouts can also match DeadlineExceeded before the SDK deadline.
+			if method != http.MethodGet {
+				return nil, fmt.Errorf(
+					"OpenAI API %s %s timed out after %d attempt(s) (last_status_code=%d)%s: %w",
+					method, path, attemptCount, statusCode, writeGuidance, context.DeadlineExceeded,
+				)
+			}
 			return nil, fmt.Errorf(
 				"OpenAI API %s %s exhausted %d attempt(s) after per-attempt timeouts within the %s retry lifecycle (last_status_code=%d): %w",
 				method,
@@ -1112,6 +1234,26 @@ func (r *exactNumberResponse) UnmarshalJSON(data []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	return decoder.Decode((*map[string]any)(r))
+}
+
+// RequestFieldUnchanged compares known planned values with the refreshed state.
+// Terraform can mark omitted computed fields unknown when another attribute changes.
+func RequestFieldUnchanged(planned, prior attr.Value) bool {
+	if planned.IsUnknown() || planned.Equal(prior) {
+		return true
+	}
+	obj, ok := planned.(types.Object)
+	old, oldOK := prior.(types.Object)
+	if !ok || !oldOK || obj.IsNull() || old.IsNull() || old.IsUnknown() {
+		return false
+	}
+	previous := old.Attributes()
+	for name, field := range obj.Attributes() {
+		if !RequestFieldUnchanged(field, previous[name]) {
+			return false
+		}
+	}
+	return true
 }
 
 func StructuredBodyValue(ctx context.Context, value attr.Value, kind string) (any, error) {
@@ -1367,6 +1509,24 @@ func jsonAttribute(ctx context.Context, raw any, targetType attr.Type) (attr.Val
 			return nil, fmt.Errorf("invalid list response")
 		}
 		return value, nil
+	case types.SetType:
+		items, ok := raw.([]any)
+		if !ok {
+			return nil, fmt.Errorf("expected a JSON array")
+		}
+		values := make([]attr.Value, 0, len(items))
+		for _, item := range items {
+			value, err := jsonAttribute(ctx, item, typ.ElemType)
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, value)
+		}
+		set, diags := types.SetValue(typ.ElemType, values)
+		if diags.HasError() {
+			return nil, fmt.Errorf("invalid set response")
+		}
+		return set, nil
 	case types.ObjectType:
 		object, ok := raw.(map[string]any)
 		if !ok {
@@ -1423,20 +1583,38 @@ func structuredResponseValue(ctx context.Context, response map[string]any, paths
 	return nil, false, nil
 }
 
-func ApplyObjectResponseField(ctx context.Context, response map[string]any, paths []string, target *types.Object, targetType attr.Type, required bool) error {
+func ApplyObjectResponseField(ctx context.Context, response map[string]any, paths []string, target *types.Object, targetType attr.Type, required bool, emptyStringFields ...string) error {
 	value, found, err := structuredResponseValue(ctx, response, paths, targetType, required)
 	if err != nil {
 		return err
 	}
 	if found {
+		object := value.(types.Object)
+		if len(emptyStringFields) > 0 && !object.IsNull() {
+			members := object.Attributes()
+			for _, name := range emptyStringFields {
+				member, ok := members[name].(types.String)
+				if !ok {
+					return fmt.Errorf("expected a string object member for %q", name)
+				}
+				if member.IsNull() {
+					members[name] = types.StringValue("")
+				}
+			}
+			normalized, diags := types.ObjectValue(object.AttributeTypes(ctx), members)
+			if diags.HasError() {
+				return fmt.Errorf("could not normalize string object members")
+			}
+			object = normalized
+		}
 		before, beforeErr := StructuredRequestValue(ctx, *target, nil)
-		after, afterErr := StructuredRequestValue(ctx, value, nil)
+		after, afterErr := StructuredRequestValue(ctx, object, nil)
 		beforeJSON, _ := json.Marshal(before)
 		afterJSON, _ := json.Marshal(after)
 		if beforeErr == nil && afterErr == nil && bytes.Equal(beforeJSON, afterJSON) {
 			return nil
 		}
-		*target = value.(types.Object)
+		*target = object
 	} else if target.IsUnknown() {
 		*target = types.ObjectNull(targetType.(types.ObjectType).AttrTypes)
 	}
@@ -1452,6 +1630,32 @@ func ApplyObjectListResponseField(ctx context.Context, response map[string]any, 
 		*target = value.(types.List)
 	} else if target.IsUnknown() {
 		*target = types.ListNull(targetType.(types.ListType).ElemType)
+	}
+	return nil
+}
+
+func ApplyNumberResponseField(ctx context.Context, response map[string]any, paths []string, target *types.Number, targetType attr.Type, required bool) error {
+	value, found, err := structuredResponseValue(ctx, response, paths, targetType, required)
+	if err != nil {
+		return err
+	}
+	if found {
+		*target = value.(types.Number)
+	} else if target.IsUnknown() {
+		*target = types.NumberNull()
+	}
+	return nil
+}
+
+func ApplyInt64SetResponseField(ctx context.Context, response map[string]any, paths []string, target *types.Set, targetType attr.Type, required bool) error {
+	value, found, err := structuredResponseValue(ctx, response, paths, targetType, required)
+	if err != nil {
+		return err
+	}
+	if found {
+		*target = value.(types.Set)
+	} else if target.IsUnknown() {
+		*target = types.SetNull(types.Int64Type)
 	}
 	return nil
 }
@@ -1576,6 +1780,367 @@ func (v structuredValidator) ValidateObject(ctx context.Context, req validator.O
 	}
 }
 
+type FlatTargetMember struct {
+	Name       string
+	APIName    string
+	Validation string
+	Required   bool
+	Nullable   bool
+}
+
+// ValidateFlatTargets defers unknown values during configuration validation.
+func ValidateFlatTargets(requireKnown bool, targets ...types.Object) error {
+	chosen, unknown := 0, 0
+	for _, target := range targets {
+		if target.IsUnknown() {
+			unknown++
+		} else if !target.IsNull() {
+			chosen++
+		}
+	}
+	if chosen > 1 || (chosen == 0 && unknown == 0) {
+		return errors.New("configure exactly one of workspace_target or api_organization_target")
+	}
+	if requireKnown && unknown != 0 {
+		return errors.New("the federation rule target must be known before it can be sent to OpenAI")
+	}
+	return nil
+}
+
+func WriteFlatTarget(ctx context.Context, body map[string]any, target, prior types.Object, members []FlatTargetMember) error {
+	attributes := target.Attributes()
+	priorAttributes := prior.Attributes()
+	for _, member := range members {
+		value, present := attributes[member.Name]
+		if !present || value.IsUnknown() || value.IsNull() {
+			if member.Required {
+				return fmt.Errorf("target field %q must be configured and known", member.Name)
+			}
+			priorValue := priorAttributes[member.Name]
+			if present && value.IsNull() && member.Nullable && priorValue != nil && !priorValue.IsUnknown() && !priorValue.IsNull() {
+				body[member.APIName] = nil
+			}
+			continue
+		}
+		raw, err := flatTargetRequestValue(ctx, value, member.Validation)
+		if err != nil {
+			return fmt.Errorf("invalid target field %q: %w", member.Name, err)
+		}
+		body[member.APIName] = raw
+	}
+	return nil
+}
+
+func flatTargetRequestValue(ctx context.Context, value attr.Value, validation string) (any, error) {
+	if validation != "" {
+		return StructuredBodyValue(ctx, value, validation)
+	}
+	return StructuredRequestValue(ctx, value, nil)
+}
+
+func ReadFlatTargetType(response map[string]any, allowed ...string) (string, error) {
+	kind, ok := response["target_type"].(string)
+	if ok {
+		for _, value := range allowed {
+			if kind == value {
+				return kind, nil
+			}
+		}
+	}
+	return "", errors.New("response target_type must identify a supported federation rule target")
+}
+
+func ReadFlatTarget(ctx context.Context, response map[string]any, active bool, output *types.Object, targetType types.ObjectType, members []FlatTargetMember) error {
+	if !active {
+		*output = types.ObjectNull(targetType.AttrTypes)
+		return nil
+	}
+	projected := make(map[string]any, len(members))
+	for _, member := range members {
+		raw, ok := response[member.APIName]
+		// The workspace API represents an empty claims object as null.
+		if raw == nil && member.APIName == "claims" && hasConfiguredEmptyClaims(ctx, *output) {
+			raw, ok = map[string]any{}, true
+		}
+		if member.Required && (!ok || raw == nil) {
+			return fmt.Errorf("response omitted required target field %q", member.APIName)
+		}
+		if ok {
+			projected[member.Name] = raw
+		}
+	}
+	return ApplyObjectResponseField(ctx, map[string]any{"target": projected}, []string{"target"}, output, targetType, true)
+}
+
+func hasConfiguredEmptyClaims(ctx context.Context, target types.Object) bool {
+	claims, ok := target.Attributes()["claims"].(types.Dynamic)
+	if !ok || claims.IsNull() || claims.IsUnknown() {
+		return false
+	}
+	raw, err := StructuredRequestValue(ctx, claims, nil)
+	object, ok := raw.(map[string]any)
+	return err == nil && ok && len(object) == 0
+}
+
+const workspaceWIFProviderPath = "/workspaces/{workspace_id}/workload-identity/providers/{provider_id}"
+
+// PreserveWorkspaceWIFEmptyClaims keeps configured empty claims when the API reads them as null.
+func PreserveWorkspaceWIFEmptyClaims(ctx context.Context, response map[string]any, configured types.Dynamic) {
+	if response["claims"] != nil || configured.IsNull() || configured.IsUnknown() {
+		return
+	}
+	raw, err := StructuredRequestValue(ctx, configured, nil)
+	if claims, ok := raw.(map[string]any); err == nil && ok && len(claims) == 0 {
+		response["claims"] = map[string]any{}
+	}
+}
+
+// WorkspaceWIFRequest keeps binding discovery read-only. Provider creation
+// explicitly creates its binding after Terraform has retained the provider ID.
+func (c *APIClient) WorkspaceWIFRequest(ctx context.Context, kind, method, path string, params, query map[string]string, body map[string]any) (map[string]any, error) {
+	ctx = WithExactResponseNumbers(ctx)
+	if kind == "provider" || kind == "providers" {
+		if body != nil {
+			var err error
+			body, err = workspaceWIFProviderBody(body)
+			if err != nil {
+				return nil, err
+			}
+		}
+		response, err := c.workspaceWIFHTTP(ctx, method, path, params, query, body)
+		if err != nil || method == http.MethodDelete || method == http.MethodPost {
+			return response, err
+		}
+		if kind == "provider" {
+			return workspaceWIFProviderResponse(response, params)
+		}
+		items, ok := response["items"].([]any)
+		if !ok {
+			return nil, fmt.Errorf("workspace provider list did not contain an items array")
+		}
+		for i, item := range items {
+			provider, ok := item.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("workspace provider list contained an invalid provider")
+			}
+			items[i], err = workspaceWIFProviderResponse(provider, params)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return response, nil
+	}
+	if kind != "rule" && kind != "rules" {
+		return nil, fmt.Errorf("unknown workspace WIF operation %q", kind)
+	}
+	providerParams := map[string]string{"workspace_id": params["workspace_id"], "provider_id": params["provider_id"]}
+	provider, err := c.Request(ctx, http.MethodGet, workspaceWIFProviderPath, providerParams, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := workspaceWIFProviderScope(provider, providerParams); err != nil {
+		return nil, err
+	}
+	owned := provider["owner_type"] == "chatgpt_workspace" && provider["owner_id"] == params["workspace_id"]
+	if method != http.MethodGet && !owned {
+		return nil, fmt.Errorf("the workload identity provider is managed by its owner; use tenant resources for shared configuration")
+	}
+	binding, err := findWorkspaceWIFBinding(provider, params["workspace_id"])
+	if err != nil {
+		return nil, err
+	}
+	if binding == nil {
+		if owned && kind == "rule" && (method == http.MethodGet || method == http.MethodDelete) {
+			return nil, &openai.Error{
+				StatusCode: http.StatusBadRequest,
+				Code:       "workload_identity_binding_not_found",
+				Message:    "workspace provider did not return its Codex binding",
+			}
+		}
+		return nil, fmt.Errorf("workspace provider did not return its Codex binding")
+	}
+	if kind == "rules" {
+		mappings, ok := binding["mappings"].([]any)
+		if !ok {
+			return nil, fmt.Errorf("workspace binding did not contain a mappings array")
+		}
+		items := make([]any, 0, len(mappings))
+		for _, value := range mappings {
+			mapping, ok := value.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("workspace binding contained an invalid rule")
+			}
+			if _, err := workspaceWIFID(mapping, "id"); err != nil {
+				return nil, err
+			}
+			workspaceWIFRuleOwner(mapping, provider)
+			items = append(items, mapping)
+		}
+		return map[string]any{"items": items}, nil
+	}
+	resolved := copyQueryParams(params)
+	resolved["binding_id"], err = workspaceWIFID(binding, "id")
+	if err != nil {
+		return nil, err
+	}
+	response, err := c.workspaceWIFHTTP(ctx, method, path, resolved, query, body)
+	if err != nil || method == http.MethodDelete {
+		return response, err
+	}
+	// Create returns only identifiers. The resource saves them before its read.
+	if method != http.MethodPost {
+		id, err := workspaceWIFID(response, "id")
+		if err != nil {
+			return nil, err
+		}
+		if id != params["mapping_id"] {
+			return nil, fmt.Errorf("workspace rule response did not match the requested rule")
+		}
+	}
+	workspaceWIFRuleOwner(response, provider)
+	return response, nil
+}
+
+func (c *APIClient) workspaceWIFHTTP(ctx context.Context, method, path string, params, query map[string]string, body map[string]any) (map[string]any, error) {
+	if method == http.MethodGet {
+		return c.Request(ctx, method, path, params, query, body)
+	}
+	return c.RequestWithoutRetries(ctx, method, path, params, query, body)
+}
+
+func workspaceWIFID(value map[string]any, field string) (string, error) {
+	id, ok := value[field].(string)
+	if !ok {
+		return "", fmt.Errorf("workspace WIF response is missing %s", field)
+	}
+	if err := ValidatePathParameter(field, id); err != nil {
+		return "", err
+	}
+	if strings.ContainsAny(id, "/\\") {
+		return "", fmt.Errorf("workspace WIF response has an invalid %s", field)
+	}
+	return id, nil
+}
+
+func workspaceWIFProviderScope(provider map[string]any, params map[string]string) error {
+	id, err := workspaceWIFID(provider, "id")
+	if err != nil {
+		return err
+	}
+	if expected := params["provider_id"]; expected != "" && id != expected {
+		return fmt.Errorf("workspace provider response did not match the requested provider")
+	}
+	if provider["owner_type"] == "chatgpt_workspace" && provider["owner_id"] != params["workspace_id"] {
+		return fmt.Errorf("workload identity provider belongs to another workspace")
+	}
+	return nil
+}
+
+// WorkspaceWIFHasBinding reports whether the provider has its required Codex binding.
+func WorkspaceWIFHasBinding(provider map[string]any, workspaceID string) (bool, error) {
+	binding, err := findWorkspaceWIFBinding(provider, workspaceID)
+	return binding != nil, err
+}
+
+func findWorkspaceWIFBinding(provider map[string]any, workspaceID string) (map[string]any, error) {
+	bindings, ok := provider["product_bindings"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("workspace provider did not contain a product_bindings array")
+	}
+	var selected map[string]any
+	for _, value := range bindings {
+		binding, ok := value.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("workspace provider contained an invalid binding")
+		}
+		if binding["product"] != "chatgpt" || binding["resource_type"] != "workspace" || binding["resource_id"] != workspaceID || binding["capability"] != "codex_cli" {
+			continue
+		}
+		if selected != nil {
+			return nil, fmt.Errorf("workspace provider returned multiple Codex bindings for the workspace")
+		}
+		selected = binding
+	}
+	if selected == nil {
+		return nil, nil
+	}
+	if _, err := workspaceWIFID(selected, "id"); err != nil {
+		return nil, err
+	}
+	return selected, nil
+}
+
+func workspaceWIFRuleOwner(rule, provider map[string]any) {
+	rule["owner_type"] = provider["owner_type"]
+	rule["owner_id"] = provider["owner_id"]
+}
+
+func workspaceWIFProviderBody(body map[string]any) (map[string]any, error) {
+	result := make(map[string]any, len(body)+2)
+	for name, value := range body {
+		if name != "verification" {
+			result[name] = value
+		}
+	}
+	raw, present := body["verification"]
+	if !present || raw == nil {
+		return result, nil
+	}
+	verification, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("verification must be an object")
+	}
+	result["jwks_local"], result["jwks"], result["jwks_uri"] = false, nil, nil
+	switch verification["type"] {
+	case "discovery":
+		if verification["jwks"] != nil || verification["jwks_uri"] != nil {
+			return nil, fmt.Errorf("discovery verification cannot include jwks or jwks_uri")
+		}
+	case "uploaded_jwks":
+		jwks, ok := verification["jwks"].(map[string]any)
+		if !ok || verification["jwks_uri"] != nil {
+			return nil, fmt.Errorf("uploaded_jwks verification requires jwks and excludes jwks_uri")
+		}
+		result["jwks_local"], result["jwks"] = true, jwks
+	case "jwks_uri":
+		uri, ok := verification["jwks_uri"].(string)
+		if !ok || strings.TrimSpace(uri) == "" || verification["jwks"] != nil {
+			return nil, fmt.Errorf("jwks_uri verification requires jwks_uri and excludes jwks")
+		}
+		result["jwks_uri"] = uri
+	default:
+		return nil, fmt.Errorf("verification.type must be discovery, uploaded_jwks, or jwks_uri")
+	}
+	return result, nil
+}
+
+func workspaceWIFProviderResponse(provider map[string]any, params map[string]string) (map[string]any, error) {
+	if err := workspaceWIFProviderScope(provider, params); err != nil {
+		return nil, err
+	}
+	local, ok := provider["jwks_local"].(bool)
+	if !ok {
+		return nil, fmt.Errorf("workspace provider response is missing jwks_local")
+	}
+	verification := map[string]any{"type": "discovery"}
+	if local {
+		jwks, ok := provider["jwks"].(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("workspace provider response did not include its inline JWKS")
+		}
+		verification["type"], verification["jwks"] = "uploaded_jwks", jwks
+	} else if uri, ok := provider["jwks_uri"].(string); ok && uri != "" {
+		verification["type"], verification["jwks_uri"] = "jwks_uri", uri
+	}
+	if provider["custom_ca_certificate_configured"] == true {
+		if _, ok := provider["custom_ca_certificate"].(string); !ok {
+			return nil, fmt.Errorf("workspace provider response did not include its configured CA certificate")
+		}
+	}
+	provider["verification"] = verification
+	return provider, nil
+}
+
 func nextPageCursor(response map[string]any, items []any) string {
 	if next, ok := response["next"].(string); ok && strings.TrimSpace(next) != "" {
 		return next
@@ -1593,7 +2158,22 @@ func nextPageCursor(response map[string]any, items []any) string {
 	return ""
 }
 
-func (c *APIClient) PaginatedRequest(ctx context.Context, method string, path string, pathParams map[string]string, queryParams map[string]string) (responseData map[string]any, err error) {
+func (c *APIClient) PaginatedRequest(ctx context.Context, method string, path string, pathParams map[string]string, queryParams map[string]string) (map[string]any, error) {
+	return c.PaginatedRequestWithCursor(ctx, method, path, pathParams, queryParams, "after")
+}
+
+func (c *APIClient) PaginatedRequestWithCursor(ctx context.Context, method string, path string, pathParams map[string]string, queryParams map[string]string, cursorParam string) (map[string]any, error) {
+	return c.paginatedRequest(ctx, method, path, pathParams, queryParams, cursorParam, nil)
+}
+
+// VisitPages stops fetching as soon as the caller returns false. It shares the
+// cursor checks and response budget with reads without accumulating all pages.
+func (c *APIClient) VisitPages(ctx context.Context, path string, queryParams map[string]string, visit func([]any) bool) error {
+	_, err := c.paginatedRequest(ctx, http.MethodGet, path, nil, queryParams, "after", visit)
+	return err
+}
+
+func (c *APIClient) paginatedRequest(ctx context.Context, method string, path string, pathParams map[string]string, queryParams map[string]string, cursorParam string, visit func([]any) bool) (responseData map[string]any, err error) {
 	if method != http.MethodGet {
 		return c.Request(ctx, method, path, pathParams, queryParams, nil)
 	}
@@ -1627,7 +2207,7 @@ func (c *APIClient) PaginatedRequest(ctx context.Context, method string, path st
 			return nil, err
 		}
 		observation.PageCount = page
-		if merged == nil {
+		if visit == nil && merged == nil {
 			merged = response
 		}
 		pageItemsValue, ok := response["data"]
@@ -1638,8 +2218,7 @@ func (c *APIClient) PaginatedRequest(ctx context.Context, method string, path st
 		if !ok {
 			return nil, fmt.Errorf("pagination response field %q is not a list for %s", "data", path)
 		}
-		items = append(items, pageItems...)
-		observation.ItemCount = len(items)
+		observation.ItemCount += len(pageItems)
 		hasMoreValue, ok := response["has_more"]
 		if !ok {
 			return nil, fmt.Errorf("pagination response field %q is missing for %s", "has_more", path)
@@ -1648,12 +2227,30 @@ func (c *APIClient) PaginatedRequest(ctx context.Context, method string, path st
 		if !ok {
 			return nil, fmt.Errorf("pagination response field %q is not a bool for %s", "has_more", path)
 		}
-		cursor := strings.TrimSpace(nextPageCursor(response, pageItems))
+		if visit != nil {
+			if !visit(pageItems) || !hasMore {
+				return nil, nil
+			}
+		} else {
+			items = append(items, pageItems...)
+		}
+		cursor := ""
+		if cursorParam == "after" {
+			cursor = strings.TrimSpace(nextPageCursor(response, pageItems))
+		} else if next, ok := response["next"].(string); ok {
+			cursor = strings.TrimSpace(next)
+		}
 		if !hasMore {
 			if merged == nil {
 				merged = map[string]any{}
 			}
 			merged["data"] = items
+			if _, exposed := merged["last_id"]; exposed && page > 1 {
+				// Use the last combined item even if the terminal page is empty.
+				if id := nextPageCursor(nil, items); id != "" {
+					merged["last_id"] = id
+				}
+			}
 			merged["has_more"] = false
 			merged["next"] = nil
 			return merged, nil
@@ -1665,7 +2262,7 @@ func (c *APIClient) PaginatedRequest(ctx context.Context, method string, path st
 			return nil, fmt.Errorf("pagination cursor repeated for %s: %q", path, cursor)
 		}
 		seenCursors[cursor] = struct{}{}
-		nextQueryParams["after"] = cursor
+		nextQueryParams[cursorParam] = cursor
 	}
 }
 

@@ -1,5 +1,86 @@
 # Changelog
 
+## [2.4.0](https://github.com/openai/terraform-provider-openai/compare/v2.3.0...v2.4.0) (2026-12-16)
+
+
+### Features
+
+* manage organization webhook endpoints with an Admin API key ([#201](https://github.com/openai/terraform-provider-openai/issues/201)) ([63c5bb6](https://github.com/openai/terraform-provider-openai/commit/63c5bb6c97f4434900876afd112ee4c55f6ff423))
+
+## [2.3.0](https://github.com/openai/terraform-provider-openai/compare/v2.2.0...v2.3.0) (2026-12-15)
+
+
+### Features
+
+* manage ChatGPT workspace policies and look up workspace groups ([#197](https://github.com/openai/terraform-provider-openai/issues/197)) ([7cc6e76](https://github.com/openai/terraform-provider-openai/commit/7cc6e76757db0aaecc2017d30786c1f36cd15b3a))
+
+## [2.2.0](https://github.com/openai/terraform-provider-openai/compare/v2.1.0...v2.2.0) (2026-12-11)
+
+
+### Features
+
+* manage organization and project text watermarking settings ([#194](https://github.com/openai/terraform-provider-openai/issues/194)) ([c5c848d](https://github.com/openai/terraform-provider-openai/commit/c5c848dde2566306a65bac70e94c1aede5107820))
+
+## [2.1.0](https://github.com/openai/terraform-provider-openai/compare/v2.0.0...v2.1.0) (2026-12-08)
+
+
+### Features
+
+* discover and import existing projects with Terraform Search and resource identity ([#192](https://github.com/openai/terraform-provider-openai/issues/192)) ([baca5f3](https://github.com/openai/terraform-provider-openai/commit/baca5f31451cfc7606ce8cebf4d5215d940640fd))
+
+## [2.0.0](https://github.com/openai/terraform-provider-openai/compare/v1.10.0...v2.0.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* Destroying `openai_project_model_permissions` now leaves the project policy in place. To restore defaults, remove the resource, run `terraform apply`, then call the [Delete project model permissions API](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/projects/subresources/model_permissions/methods/delete).
+
+### Bug Fixes
+
+* preserve project model permissions on destroy ([#190](https://github.com/openai/terraform-provider-openai/issues/190)) ([e728bc5](https://github.com/openai/terraform-provider-openai/commit/e728bc50151fd93523fcc419a7c534605545c024))
+
+## [1.10.0](https://github.com/openai/terraform-provider-openai/compare/v1.9.0...v1.10.0) (2026-12-07)
+
+
+### Features
+
+* manage monthly spend limits on project API keys ([#185](https://github.com/openai/terraform-provider-openai/issues/185)) ([f6870be](https://github.com/openai/terraform-provider-openai/commit/f6870be94d885b73420eac0fd572f3aa54a5db88))
+
+## [1.9.0](https://github.com/openai/terraform-provider-openai/compare/v1.8.1...v1.9.0) (2026-12-04)
+
+
+### Features
+
+* add organization settings resources and data sources ([#182](https://github.com/openai/terraform-provider-openai/issues/182)) ([f65b7f0](https://github.com/openai/terraform-provider-openai/commit/f65b7f01170ffb8047e83949eaabfdee206ca546))
+
+## [1.8.1](https://github.com/openai/terraform-provider-openai/compare/v1.8.0...v1.8.1) (2026-12-02)
+
+
+### Performance Improvements
+
+* batch refreshes for service accounts, group users, and federation rules ([#179](https://github.com/openai/terraform-provider-openai/issues/179)) ([f78ed32](https://github.com/openai/terraform-provider-openai/commit/f78ed327348d2164413c7d599fcab35881e40da8))
+
+## [1.8.0](https://github.com/openai/terraform-provider-openai/compare/v1.7.0...v1.8.0) (2026-12-01)
+
+
+### Features
+
+* manage organization and project health alert rules ([#175](https://github.com/openai/terraform-provider-openai/issues/175)) ([8885edd](https://github.com/openai/terraform-provider-openai/commit/8885edd5bf3b6f474c6d838b46b4570cecf94000))
+
+## [1.7.0](https://github.com/openai/terraform-provider-openai/compare/v1.6.0...v1.7.0) (2026-11-30)
+
+
+### Features
+
+* add workspace and tenant workload identity resources ([7a911e4](https://github.com/openai/terraform-provider-openai/commit/7a911e4f4ea5c8f76388372537dfe6d94a700ae5))
+
+## [1.6.0](https://github.com/openai/terraform-provider-openai/compare/v1.5.0...v1.6.0) (2026-11-20)
+
+
+### Features
+
+* add hard spend limit email settings ([#164](https://github.com/openai/terraform-provider-openai/issues/164)) ([b6736ae](https://github.com/openai/terraform-provider-openai/commit/b6736aef9ff1e59343c8b3e35237d7c3d627f1f8))
+
 ## [1.5.0](https://github.com/openai/terraform-provider-openai/compare/v1.4.0...v1.5.0) (2026-11-04)
 
 

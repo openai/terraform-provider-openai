@@ -4,6 +4,7 @@ package provider
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"strings"
 
@@ -12,8 +13,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	openai "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	openaiapi "github.com/openai/terraform-provider-openai/internal/provider/openaiapi"
 	resourcecertificate "github.com/openai/terraform-provider-openai/internal/provider/resources/certificate"
 	resourceexternalkey "github.com/openai/terraform-provider-openai/internal/provider/resources/external_key"
@@ -22,15 +23,23 @@ import (
 	resourcegroupuser "github.com/openai/terraform-provider-openai/internal/provider/resources/group_user"
 	resourceinvite "github.com/openai/terraform-provider-openai/internal/provider/resources/invite"
 	resourcemcptunnel "github.com/openai/terraform-provider-openai/internal/provider/resources/mcp_tunnel"
+	resourceorganizationapikeysettings "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_api_key_settings"
 	resourceorganizationdataretention "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_data_retention"
+	resourceorganizationhealthalertrule "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_health_alert_rule"
+	resourceorganizationprofile "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_profile"
+	resourceorganizationservicetiersettings "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_service_tier_settings"
 	resourceorganizationspendalert "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_spend_alert"
 	resourceorganizationspendlimit "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_spend_limit"
+	resourceorganizationtextwatermarking "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_text_watermarking"
 	resourceorganizationuser "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_user"
+	resourceorganizationwebhookendpoint "github.com/openai/terraform-provider-openai/internal/provider/resources/organization_webhook_endpoint"
 	resourceproject "github.com/openai/terraform-provider-openai/internal/provider/resources/project"
+	resourceprojectapikeyspendlimit "github.com/openai/terraform-provider-openai/internal/provider/resources/project_api_key_spend_limit"
 	resourceprojectcertificates "github.com/openai/terraform-provider-openai/internal/provider/resources/project_certificates"
 	resourceprojectdataretention "github.com/openai/terraform-provider-openai/internal/provider/resources/project_data_retention"
 	resourceprojectgroup "github.com/openai/terraform-provider-openai/internal/provider/resources/project_group"
 	resourceprojectgrouprole "github.com/openai/terraform-provider-openai/internal/provider/resources/project_group_role"
+	resourceprojecthealthalertrule "github.com/openai/terraform-provider-openai/internal/provider/resources/project_health_alert_rule"
 	resourceprojecthostedtoolpermissions "github.com/openai/terraform-provider-openai/internal/provider/resources/project_hosted_tool_permissions"
 	resourceprojectmodelpermissions "github.com/openai/terraform-provider-openai/internal/provider/resources/project_model_permissions"
 	resourceprojectratelimit "github.com/openai/terraform-provider-openai/internal/provider/resources/project_rate_limit"
@@ -39,13 +48,20 @@ import (
 	resourceprojectservicetiersettings "github.com/openai/terraform-provider-openai/internal/provider/resources/project_service_tier_settings"
 	resourceprojectspendalert "github.com/openai/terraform-provider-openai/internal/provider/resources/project_spend_alert"
 	resourceprojectspendlimit "github.com/openai/terraform-provider-openai/internal/provider/resources/project_spend_limit"
+	resourceprojecttextwatermarking "github.com/openai/terraform-provider-openai/internal/provider/resources/project_text_watermarking"
 	resourceprojectuser "github.com/openai/terraform-provider-openai/internal/provider/resources/project_user"
 	resourceprojectuserrole "github.com/openai/terraform-provider-openai/internal/provider/resources/project_user_role"
 	resourcerole "github.com/openai/terraform-provider-openai/internal/provider/resources/role"
+	resourcetenantworkloadidentityfederationrule "github.com/openai/terraform-provider-openai/internal/provider/resources/tenant_workload_identity_federation_rule"
+	resourcetenantworkloadidentityprovider "github.com/openai/terraform-provider-openai/internal/provider/resources/tenant_workload_identity_provider"
 	resourceuserrole "github.com/openai/terraform-provider-openai/internal/provider/resources/user_role"
 	resourcewebhookendpoint "github.com/openai/terraform-provider-openai/internal/provider/resources/webhook_endpoint"
 	resourceworkloadidentityfederationrule "github.com/openai/terraform-provider-openai/internal/provider/resources/workload_identity_federation_rule"
 	resourceworkloadidentityprovider "github.com/openai/terraform-provider-openai/internal/provider/resources/workload_identity_provider"
+	resourceworkspaceglobalpolicy "github.com/openai/terraform-provider-openai/internal/provider/resources/workspace_global_policy"
+	resourceworkspacegroup "github.com/openai/terraform-provider-openai/internal/provider/resources/workspace_group"
+	resourceworkspaceworkloadidentityfederationrule "github.com/openai/terraform-provider-openai/internal/provider/resources/workspace_workload_identity_federation_rule"
+	resourceworkspaceworkloadidentityprovider "github.com/openai/terraform-provider-openai/internal/provider/resources/workspace_workload_identity_provider"
 )
 
 var _ provider.Provider = &OpenAIProvider{}
@@ -55,11 +71,17 @@ type OpenAIProvider struct {
 }
 
 type OpenAIProviderModel struct {
-	AdminAPIKey  types.String `tfsdk:"admin_api_key"`
-	APIKey       types.String `tfsdk:"api_key"`
-	BaseURL      types.String `tfsdk:"base_url"`
-	Organization types.String `tfsdk:"organization"`
-	Project      types.String `tfsdk:"project"`
+	AdminAPIKey                   types.String `tfsdk:"admin_api_key"`
+	APIKey                        types.String `tfsdk:"api_key"`
+	WorkspaceAdminAPIKey          types.String `tfsdk:"workspace_admin_api_key"`
+	TenantAdminAPIKey             types.String `tfsdk:"tenant_admin_api_key"`
+	RequestTimeout                types.String `tfsdk:"request_timeout"`
+	WorkspaceRequiredScimGroupIDs types.Set    `tfsdk:"workspace_required_scim_group_ids"`
+	BaseURL                       types.String `tfsdk:"base_url"`
+	WorkspaceBaseURL              types.String `tfsdk:"workspace_base_url"`
+	TenantBaseURL                 types.String `tfsdk:"tenant_base_url"`
+	Organization                  types.String `tfsdk:"organization"`
+	Project                       types.String `tfsdk:"project"`
 }
 
 func (p *OpenAIProvider) Metadata(ctx context.Context, req provider.MetadataRequest, resp *provider.MetadataResponse) {
@@ -69,7 +91,7 @@ func (p *OpenAIProvider) Metadata(ctx context.Context, req provider.MetadataRequ
 
 func (p *OpenAIProvider) Schema(ctx context.Context, req provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Terraform provider for OpenAI API Platform administration and beta project webhook APIs.",
+		MarkdownDescription: "Terraform provider for OpenAI API Platform administration, beta project and organization webhooks, beta workspace and tenant workload identity federation, and ChatGPT workspace policy (preview).",
 		Attributes: map[string]schema.Attribute{
 			"admin_api_key": schema.StringAttribute{
 				MarkdownDescription: "Deprecated for configuration: admin API key used for organization administration requests. Omit this attribute and provide OPENAI_ADMIN_KEY in the Terraform process environment for both plan and apply. Terraform may save explicitly configured credentials in a plan, even when marked sensitive. Existing configurations remain supported during migration.",
@@ -78,13 +100,50 @@ func (p *OpenAIProvider) Schema(ctx context.Context, req provider.SchemaRequest,
 				Sensitive:           true,
 			},
 			"api_key": schema.StringAttribute{
-				MarkdownDescription: "Project API key used for project-scoped requests such as webhook management.",
+				MarkdownDescription: "Project API key used for project-scoped requests such as project webhook management.",
+				Required:            false,
+				Optional:            true,
+				Sensitive:           true,
+			},
+			"workspace_admin_api_key": schema.StringAttribute{
+				MarkdownDescription: "Workspace admin API key. Prefer OPENAI_WORKSPACE_ADMIN_KEY in the Terraform process environment for plan and apply. Explicit credentials can be saved in plans even when marked sensitive. A custom workspace_base_url requires an explicitly configured key.",
+				Required:            false,
+				Optional:            true,
+				Sensitive:           true,
+			},
+			"tenant_admin_api_key": schema.StringAttribute{
+				MarkdownDescription: "Tenant admin API key. Prefer OPENAI_TENANT_ADMIN_KEY in the Terraform process environment for plan and apply. Explicit credentials can be saved in plans even when marked sensitive. A custom tenant_base_url requires an explicitly configured key.",
+				Required:            false,
+				Optional:            true,
+				Sensitive:           true,
+			},
+			"request_timeout": schema.StringAttribute{
+				MarkdownDescription: "How long the provider waits for each HTTP attempt, including time to read the response body. Use a positive Go duration up to `5m`, such as `\"90s\"`. By default, each GET attempt times out after `30s` and writes have no per-attempt timeout. The provider allows up to `5m` per request, including retries and backoff. Each page of a list is a separate request. For writes, cooldowns and retry delays count toward the per-attempt timeout. If a write times out, check whether it succeeded before retrying.",
+				Required:            false,
+				Optional:            true,
+				Sensitive:           false,
+			},
+			"workspace_required_scim_group_ids": schema.SetAttribute{
+				ElementType:         types.StringType,
+				MarkdownDescription: "Require these groups to be SCIM-managed before each workspace policy write. Use one provider alias per workspace.",
 				Required:            false,
 				Optional:            true,
 				Sensitive:           true,
 			},
 			"base_url": schema.StringAttribute{
-				MarkdownDescription: "Base URL used for OpenAI API requests.",
+				MarkdownDescription: "Base URL used for Platform organization and project API requests. Defaults to https://api.openai.com/v1.",
+				Required:            false,
+				Optional:            true,
+				Sensitive:           false,
+			},
+			"workspace_base_url": schema.StringAttribute{
+				MarkdownDescription: "Base URL used for workspace admin API requests. Defaults to https://api.chatgpt.com/v1.",
+				Required:            false,
+				Optional:            true,
+				Sensitive:           false,
+			},
+			"tenant_base_url": schema.StringAttribute{
+				MarkdownDescription: "Base URL used for tenant admin API requests. Defaults to https://api.openai.com/v1.",
 				Required:            false,
 				Optional:            true,
 				Sensitive:           false,
@@ -112,7 +171,7 @@ func (p *OpenAIProvider) Configure(ctx context.Context, req provider.ConfigureRe
 		return
 	}
 
-	clientConfig := &openaiapi.APIClient{BaseURL: "https://api.openai.com/v1", ProviderVersion: p.version}
+	clientConfig := &openaiapi.APIClient{BaseURL: "https://api.openai.com/v1", WorkspaceBaseURL: "https://api.chatgpt.com/v1", TenantBaseURL: "https://api.openai.com/v1", ProviderVersion: p.version}
 	if data.AdminAPIKey.IsUnknown() {
 		resp.Diagnostics.AddError("Unknown OpenAI credential", "The admin_api_key provider attribute must be known during provider configuration; omit it to use OPENAI_ADMIN_KEY.")
 		return
@@ -135,8 +194,60 @@ func (p *OpenAIProvider) Configure(ctx context.Context, req provider.ConfigureRe
 		credentialAPIKeyFromEnvironment = strings.TrimSpace(value) != ""
 	}
 
+	credentialWorkspaceAdminAPIKeyFromEnvironment := false
+	if data.WorkspaceAdminAPIKey.IsUnknown() {
+		resp.Diagnostics.AddError("Unknown OpenAI credential", "The workspace_admin_api_key provider attribute must be known during provider configuration; omit it to use OPENAI_WORKSPACE_ADMIN_KEY.")
+		return
+	}
+	if !data.WorkspaceAdminAPIKey.IsNull() {
+		clientConfig.WorkspaceAdminAPIKey = data.WorkspaceAdminAPIKey.ValueString()
+	} else if value, ok := os.LookupEnv("OPENAI_WORKSPACE_ADMIN_KEY"); ok {
+		clientConfig.WorkspaceAdminAPIKey = value
+		credentialWorkspaceAdminAPIKeyFromEnvironment = strings.TrimSpace(value) != ""
+	}
+
+	credentialTenantAdminAPIKeyFromEnvironment := false
+	if data.TenantAdminAPIKey.IsUnknown() {
+		resp.Diagnostics.AddError("Unknown OpenAI credential", "The tenant_admin_api_key provider attribute must be known during provider configuration; omit it to use OPENAI_TENANT_ADMIN_KEY.")
+		return
+	}
+	if !data.TenantAdminAPIKey.IsNull() {
+		clientConfig.TenantAdminAPIKey = data.TenantAdminAPIKey.ValueString()
+	} else if value, ok := os.LookupEnv("OPENAI_TENANT_ADMIN_KEY"); ok {
+		clientConfig.TenantAdminAPIKey = value
+		credentialTenantAdminAPIKeyFromEnvironment = strings.TrimSpace(value) != ""
+	}
+
+	if !data.RequestTimeout.IsNull() {
+		if data.RequestTimeout.IsUnknown() {
+			resp.Diagnostics.AddError("Unknown request timeout", "request_timeout must be known during provider configuration.")
+			return
+		}
+		timeout, err := openaiapi.ParseRequestTimeout(data.RequestTimeout.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Invalid request timeout", err.Error())
+			return
+		}
+		clientConfig.RequestAttemptTimeout = timeout
+	}
+
+	if !data.WorkspaceRequiredScimGroupIDs.IsNull() {
+		if data.WorkspaceRequiredScimGroupIDs.IsUnknown() || data.WorkspaceRequiredScimGroupIDs.ElementsAs(ctx, &clientConfig.WorkspaceRequiredScimGroupIDs, false).HasError() {
+			resp.Diagnostics.AddError("Unknown SCIM guard", "Supply known group IDs in workspace_required_scim_group_ids.")
+			return
+		}
+	}
+
 	if !data.BaseURL.IsNull() && !data.BaseURL.IsUnknown() {
 		clientConfig.BaseURL = data.BaseURL.ValueString()
+	}
+
+	if !data.WorkspaceBaseURL.IsNull() && !data.WorkspaceBaseURL.IsUnknown() {
+		clientConfig.WorkspaceBaseURL = data.WorkspaceBaseURL.ValueString()
+	}
+
+	if !data.TenantBaseURL.IsNull() && !data.TenantBaseURL.IsUnknown() {
+		clientConfig.TenantBaseURL = data.TenantBaseURL.ValueString()
 	}
 
 	if !data.Organization.IsNull() && !data.Organization.IsUnknown() {
@@ -151,53 +262,121 @@ func (p *OpenAIProvider) Configure(ctx context.Context, req provider.ConfigureRe
 		clientConfig.Project = value
 	}
 
-	clientConfig.BaseURL = strings.TrimSpace(clientConfig.BaseURL)
-	apiEndpoint, err := validateAPIBaseURL(clientConfig.BaseURL)
-	if err != nil {
-		resp.Diagnostics.AddError("Invalid OpenAI API base URL", err.Error())
+	if data.BaseURL.IsUnknown() {
+		resp.Diagnostics.AddError("Unknown OpenAI API base URL", "The base_url provider attribute must be known during provider configuration.")
 		return
 	}
-	if credentialAPIKeyFromEnvironment && !isDefaultOpenAIAPIOrigin(apiEndpoint) {
+	clientConfig.BaseURL = strings.TrimSpace(clientConfig.BaseURL)
+	apiEndpointBaseURL, err := validateAPIBaseURL(clientConfig.BaseURL)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid OpenAI API base URL", "base_url: "+err.Error())
+		return
+	}
+	if data.WorkspaceBaseURL.IsUnknown() {
+		resp.Diagnostics.AddError("Unknown OpenAI API base URL", "The workspace_base_url provider attribute must be known during provider configuration.")
+		return
+	}
+	clientConfig.WorkspaceBaseURL = strings.TrimSpace(clientConfig.WorkspaceBaseURL)
+	apiEndpointWorkspaceBaseURL, err := validateAPIBaseURL(clientConfig.WorkspaceBaseURL)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid OpenAI API base URL", "workspace_base_url: "+err.Error())
+		return
+	}
+	if data.TenantBaseURL.IsUnknown() {
+		resp.Diagnostics.AddError("Unknown OpenAI API base URL", "The tenant_base_url provider attribute must be known during provider configuration.")
+		return
+	}
+	clientConfig.TenantBaseURL = strings.TrimSpace(clientConfig.TenantBaseURL)
+	apiEndpointTenantBaseURL, err := validateAPIBaseURL(clientConfig.TenantBaseURL)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid OpenAI API base URL", "tenant_base_url: "+err.Error())
+		return
+	}
+	if credentialAPIKeyFromEnvironment && !isDefaultOpenAIAPIOrigin(apiEndpointBaseURL, "https://api.openai.com/v1") {
 		clientConfig.APIKey = ""
-		if strings.TrimSpace(clientConfig.AdminAPIKey) == "" {
+		if strings.TrimSpace(clientConfig.AdminAPIKey) == "" && strings.TrimSpace(clientConfig.WorkspaceAdminAPIKey) == "" && strings.TrimSpace(clientConfig.TenantAdminAPIKey) == "" {
 			resp.Diagnostics.AddError("Ambient OpenAI credential requires default origin", "OPENAI_API_KEY is only used with the default OpenAI API origin. Set the api_key provider attribute explicitly to authorize this credential audience for a custom base_url.")
 			return
 		}
 		resp.Diagnostics.AddWarning("Ignored ambient OpenAI credential", "OPENAI_API_KEY is only used with the default OpenAI API origin. Set the api_key provider attribute explicitly to authorize this credential audience for a custom base_url.")
 	}
-	if strings.TrimSpace(clientConfig.AdminAPIKey) == "" && strings.TrimSpace(clientConfig.APIKey) == "" {
-		resp.Diagnostics.AddError("Missing OpenAI API key", "Set admin_api_key, OPENAI_ADMIN_KEY, api_key, OPENAI_API_KEY.")
+	if credentialWorkspaceAdminAPIKeyFromEnvironment && !isDefaultOpenAIAPIOrigin(apiEndpointWorkspaceBaseURL, "https://api.chatgpt.com/v1") {
+		clientConfig.WorkspaceAdminAPIKey = ""
+		if strings.TrimSpace(clientConfig.AdminAPIKey) == "" && strings.TrimSpace(clientConfig.APIKey) == "" && strings.TrimSpace(clientConfig.TenantAdminAPIKey) == "" {
+			resp.Diagnostics.AddError("Ambient OpenAI credential requires default origin", "OPENAI_WORKSPACE_ADMIN_KEY is only used with the default OpenAI API origin. Set the workspace_admin_api_key provider attribute explicitly to authorize this credential audience for a custom workspace_base_url.")
+			return
+		}
+		resp.Diagnostics.AddWarning("Ignored ambient OpenAI credential", "OPENAI_WORKSPACE_ADMIN_KEY is only used with the default OpenAI API origin. Set the workspace_admin_api_key provider attribute explicitly to authorize this credential audience for a custom workspace_base_url.")
+	}
+	if credentialTenantAdminAPIKeyFromEnvironment && !isDefaultOpenAIAPIOrigin(apiEndpointTenantBaseURL, "https://api.openai.com/v1") {
+		clientConfig.TenantAdminAPIKey = ""
+		if strings.TrimSpace(clientConfig.AdminAPIKey) == "" && strings.TrimSpace(clientConfig.APIKey) == "" && strings.TrimSpace(clientConfig.WorkspaceAdminAPIKey) == "" {
+			resp.Diagnostics.AddError("Ambient OpenAI credential requires default origin", "OPENAI_TENANT_ADMIN_KEY is only used with the default OpenAI API origin. Set the tenant_admin_api_key provider attribute explicitly to authorize this credential audience for a custom tenant_base_url.")
+			return
+		}
+		resp.Diagnostics.AddWarning("Ignored ambient OpenAI credential", "OPENAI_TENANT_ADMIN_KEY is only used with the default OpenAI API origin. Set the tenant_admin_api_key provider attribute explicitly to authorize this credential audience for a custom tenant_base_url.")
+	}
+	if strings.TrimSpace(clientConfig.AdminAPIKey) == "" && strings.TrimSpace(clientConfig.APIKey) == "" && strings.TrimSpace(clientConfig.WorkspaceAdminAPIKey) == "" && strings.TrimSpace(clientConfig.TenantAdminAPIKey) == "" {
+		resp.Diagnostics.AddError("Missing OpenAI API key", "Set admin_api_key, OPENAI_ADMIN_KEY, api_key, OPENAI_API_KEY, workspace_admin_api_key, OPENAI_WORKSPACE_ADMIN_KEY, tenant_admin_api_key, OPENAI_TENANT_ADMIN_KEY.")
 		return
 	}
-	newAPIClient := func(apiKey string) *openaiapi.APIClient {
+	newAPIClient := func(apiKey string, endpoint *url.URL, sendPlatformHeaders bool) *openaiapi.APIClient {
+		organization, project := "", ""
+		if sendPlatformHeaders {
+			organization = clientConfig.Organization
+			project = clientConfig.Project
+		}
 		options := []option.RequestOption{
-			option.WithBaseURL(clientConfig.BaseURL),
-			option.WithHTTPClient(newCredentialAudienceHTTPClient(apiEndpoint)),
+			option.WithBaseURL(endpoint.String()),
+			option.WithHTTPClient(newCredentialAudienceHTTPClient(endpoint)),
 			option.WithAPIKey(apiKey),
 		}
-		if strings.TrimSpace(clientConfig.Organization) != "" {
-			options = append(options, option.WithOrganization(clientConfig.Organization))
+		// validateAPIBaseURL permits HTTP only for localhost and loopback IPs.
+		if endpoint.Scheme == "http" {
+			options = append(options, option.WithUnsafeAllowHTTP())
 		}
-		if strings.TrimSpace(clientConfig.Project) != "" {
-			options = append(options, option.WithProject(clientConfig.Project))
+		if sendPlatformHeaders {
+			if strings.TrimSpace(organization) != "" {
+				options = append(options, option.WithOrganization(organization))
+			}
+			if strings.TrimSpace(project) != "" {
+				options = append(options, option.WithProject(project))
+			}
+		} else {
+			// The SDK also reads Platform headers from the environment.
+			options = append(options,
+				option.WithOrganization(""), option.WithProject(""),
+				option.WithHeaderDel("OpenAI-Organization"), option.WithHeaderDel("OpenAI-Project"),
+			)
 		}
 		return &openaiapi.APIClient{
-			BaseURL:         clientConfig.BaseURL,
-			Organization:    clientConfig.Organization,
-			Project:         clientConfig.Project,
-			ProviderVersion: p.version,
-			Client:          openai.NewClient(options...),
+			BaseURL:               endpoint.String(),
+			Organization:          organization,
+			Project:               project,
+			ProviderVersion:       p.version,
+			RequestAttemptTimeout: clientConfig.RequestAttemptTimeout,
+			Client:                openai.NewClient(options...),
 		}
 	}
 	providerData := openaiapi.NewProviderData()
 	if apiKey := strings.TrimSpace(clientConfig.AdminAPIKey); apiKey != "" {
-		providerData.SetClient("admin", newAPIClient(apiKey))
+		providerData.SetClient("admin", newAPIClient(apiKey, apiEndpointBaseURL, true))
 	}
 	if apiKey := strings.TrimSpace(clientConfig.APIKey); apiKey != "" {
-		providerData.SetClient("project", newAPIClient(apiKey))
+		providerData.SetClient("project", newAPIClient(apiKey, apiEndpointBaseURL, true))
+	}
+	if apiKey := strings.TrimSpace(clientConfig.WorkspaceAdminAPIKey); apiKey != "" {
+		providerData.SetClient("workspace", newAPIClient(apiKey, apiEndpointWorkspaceBaseURL, false))
+	}
+	if apiKey := strings.TrimSpace(clientConfig.TenantAdminAPIKey); apiKey != "" {
+		providerData.SetClient("tenant", newAPIClient(apiKey, apiEndpointTenantBaseURL, false))
+	}
+	if ws, ok := providerData.Client("workspace"); ok {
+		ws.WorkspaceRequiredScimGroupIDs = clientConfig.WorkspaceRequiredScimGroupIDs
 	}
 	resp.DataSourceData = providerData
 	resp.ResourceData = providerData
+	resp.ListResourceData = providerData
 }
 
 func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resource {
@@ -215,7 +394,6 @@ func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resour
 		resourcegrouprole.NewGroupRoleResource,
 		resourcerole.NewRoleResource,
 		resourceprojectrole.NewProjectRoleResource,
-		resourceproject.NewProjectResource,
 		resourceprojectspendalert.NewProjectSpendAlertResource,
 		resourceorganizationspendalert.NewOrganizationSpendAlertResource,
 		resourceprojectratelimit.NewProjectRateLimitResource,
@@ -227,11 +405,26 @@ func (p *OpenAIProvider) Resources(ctx context.Context) []func() resource.Resour
 		resourcecertificate.NewCertificateResource,
 		resourceorganizationdataretention.NewOrganizationDataRetentionResource,
 		resourceorganizationspendlimit.NewOrganizationSpendLimitResource,
-		resourceprojectmodelpermissions.NewProjectModelPermissionsResource,
 		resourceprojectservicetiersettings.NewProjectServiceTierSettingsResource,
 		resourceprojecthostedtoolpermissions.NewProjectHostedToolPermissionsResource,
 		resourceprojectdataretention.NewProjectDataRetentionResource,
 		resourceprojectspendlimit.NewProjectSpendLimitResource,
+		resourcetenantworkloadidentityprovider.NewTenantWorkloadIdentityProviderResource,
+		resourcetenantworkloadidentityfederationrule.NewTenantWorkloadIdentityFederationRuleResource,
+		resourceorganizationwebhookendpoint.NewOrganizationWebhookEndpointResource,
+		resourceorganizationhealthalertrule.NewOrganizationHealthAlertRuleResource,
+		resourceprojecthealthalertrule.NewProjectHealthAlertRuleResource,
+		resourceorganizationprofile.NewOrganizationProfileResource,
+		resourceorganizationservicetiersettings.NewOrganizationServiceTierSettingsResource,
+		resourceorganizationapikeysettings.NewOrganizationApiKeySettingsResource,
+		resourceproject.NewProjectResource,
+		resourceprojectapikeyspendlimit.NewProjectApiKeySpendLimitResource,
+		resourceprojectmodelpermissions.NewProjectModelPermissionsResource,
+		resourceorganizationtextwatermarking.NewOrganizationTextWatermarkingResource,
+		resourceprojecttextwatermarking.NewProjectTextWatermarkingResource,
+		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProviderResource,
+		resourceworkspaceworkloadidentityfederationrule.NewWorkspaceWorkloadIdentityFederationRuleResource,
+		resourceworkspaceglobalpolicy.NewWorkspaceGlobalPolicyResource,
 	}
 }
 
@@ -267,7 +460,6 @@ func (p *OpenAIProvider) DataSources(ctx context.Context) []func() datasource.Da
 		resourcecertificate.NewCertificatesDataSource,
 		resourceorganizationdataretention.NewOrganizationDataRetentionDataSource,
 		resourceorganizationspendlimit.NewOrganizationSpendLimitDataSource,
-		resourceprojectmodelpermissions.NewProjectModelPermissionsDataSource,
 		resourceprojecthostedtoolpermissions.NewProjectHostedToolPermissionsDataSource,
 		resourceprojectdataretention.NewProjectDataRetentionDataSource,
 		resourceprojectspendlimit.NewProjectSpendLimitDataSource,
@@ -286,6 +478,27 @@ func (p *OpenAIProvider) DataSources(ctx context.Context) []func() datasource.Da
 		resourceprojectgrouprole.NewProjectGroupRolesDataSource,
 		resourceprojectgroup.NewProjectGroupDataSource,
 		resourceprojectgroup.NewProjectGroupsDataSource,
+		resourcetenantworkloadidentityprovider.NewTenantWorkloadIdentityProviderDataSource,
+		resourcetenantworkloadidentityprovider.NewTenantWorkloadIdentityProvidersDataSource,
+		resourcetenantworkloadidentityfederationrule.NewTenantWorkloadIdentityFederationRuleDataSource,
+		resourcetenantworkloadidentityfederationrule.NewTenantWorkloadIdentityFederationRulesDataSource,
+		resourceorganizationwebhookendpoint.NewOrganizationWebhookEndpointDataSource,
+		resourceorganizationwebhookendpoint.NewOrganizationWebhookEndpointsDataSource,
+		resourceorganizationwebhookendpoint.NewOrganizationWebhookEventTypesDataSource,
+		resourceorganizationhealthalertrule.NewOrganizationHealthAlertRulesDataSource,
+		resourceprojecthealthalertrule.NewProjectHealthAlertRulesDataSource,
+		resourceorganizationprofile.NewOrganizationProfileDataSource,
+		resourceorganizationservicetiersettings.NewOrganizationServiceTierSettingsDataSource,
+		resourceorganizationapikeysettings.NewOrganizationApiKeySettingsDataSource,
+		resourceprojectapikeyspendlimit.NewProjectApiKeySpendLimitDataSource,
+		resourceprojectmodelpermissions.NewProjectModelPermissionsDataSource,
+		resourceorganizationtextwatermarking.NewOrganizationTextWatermarkingDataSource,
+		resourceprojecttextwatermarking.NewProjectTextWatermarkingDataSource,
+		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProviderDataSource,
+		resourceworkspaceworkloadidentityprovider.NewWorkspaceWorkloadIdentityProvidersDataSource,
+		resourceworkspaceworkloadidentityfederationrule.NewWorkspaceWorkloadIdentityFederationRuleDataSource,
+		resourceworkspaceworkloadidentityfederationrule.NewWorkspaceWorkloadIdentityFederationRulesDataSource,
+		resourceworkspacegroup.NewWorkspaceGroupDataSource,
 	}
 }
 

@@ -13,8 +13,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
-	openai "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 )
 
 func TestStructuredMatchersRoundTrip(t *testing.T) {
@@ -132,12 +132,12 @@ func TestDynamicRefreshPreservesConfiguredMap(t *testing.T) {
 }
 
 func TestRequestPreservesExactNumbersWhenRequested(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"attribute_matchers":{"id":9007199254740993}}`))
 	}))
 	defer server.Close()
-	client := APIClient{Client: openai.NewClient(option.WithAPIKey("sk-admin-synthetic"), option.WithBaseURL(server.URL))}
+	client := APIClient{Client: openai.NewClient(option.WithAPIKey("sk-admin-synthetic"), option.WithBaseURL(server.URL), option.WithHTTPClient(server.Client()))}
 	result, err := client.Request(WithExactResponseNumbers(context.Background()), http.MethodGet, "/test", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)

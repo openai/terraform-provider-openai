@@ -19,8 +19,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
-	openai "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	provider "github.com/openai/terraform-provider-openai/internal/provider"
 	openaiapi "github.com/openai/terraform-provider-openai/internal/provider/openaiapi"
 	hostedtools "github.com/openai/terraform-provider-openai/internal/provider/resources/project_hosted_tool_permissions"
@@ -129,7 +129,7 @@ func hostedToolResourceAndState(t *testing.T, baseURL string, capability string)
 	managed := hostedtools.NewProjectHostedToolPermissionsResource().(*hostedtools.ProjectHostedToolPermissionsResource)
 	providerData := openaiapi.NewProviderData()
 	providerData.SetClient("admin", &openaiapi.APIClient{
-		Client: openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL(baseURL+"/v1/")),
+		Client: openai.NewClient(option.WithAPIKey("test"), option.WithUnsafeAllowHTTP(), option.WithBaseURL(baseURL+"/v1/")),
 	})
 	configureResponse := &frameworkresource.ConfigureResponse{}
 	managed.Configure(ctx, frameworkresource.ConfigureRequest{

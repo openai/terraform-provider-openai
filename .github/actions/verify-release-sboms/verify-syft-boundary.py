@@ -13,7 +13,7 @@ from threading import Thread
 import zipfile
 
 
-MODULE = "github.com/openai/openai-go/v3"
+MODULE = "github.com/openai/openai-go/v4"
 MIT_LICENSE = """MIT License
 
 Copyright (c) 2026 Release-boundary regression test
