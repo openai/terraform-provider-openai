@@ -599,6 +599,10 @@ type requestLifecycleState struct {
 	lastStatusCode           atomic.Int64
 	responseBytes            atomic.Int64
 	responseBytesUnknown     atomic.Bool
+
+	// The SDK calls middleware and retry hooks serially for one request.
+	writeDeadline time.Time
+	writeBackoff  *time.Timer
 }
 
 type retryAfterCooldown struct {
@@ -968,13 +972,16 @@ func (c *APIClient) recordPaginationObservation(ctx context.Context, observation
 
 func (c *APIClient) requestTelemetryMiddleware(ctx context.Context, method string, path string, lifecycle *requestLifecycleState) option.Middleware {
 	// The SDK invokes this middleware once per attempt, serially for each request.
-	var previousWriteDeadline time.Time
 	return func(request *http.Request, next option.MiddlewareNext) (*http.Response, error) {
 		// Limit only the cooldown wait. An admitted retry keeps its fresh SDK context.
 		waitCtx := request.Context()
-		if !previousWriteDeadline.IsZero() {
+		if lifecycle.writeBackoff != nil {
+			lifecycle.writeBackoff.Stop()
+			lifecycle.writeBackoff = nil
+		}
+		if !lifecycle.writeDeadline.IsZero() {
 			var cancel context.CancelFunc
-			waitCtx, cancel = context.WithDeadline(waitCtx, previousWriteDeadline)
+			waitCtx, cancel = context.WithDeadline(waitCtx, lifecycle.writeDeadline)
 			defer cancel()
 		}
 		cooldownWaitStartedAt := time.Now()
@@ -994,7 +1001,7 @@ func (c *APIClient) requestTelemetryMiddleware(ctx context.Context, method strin
 				// A nil response would tell the SDK to retry the error again.
 				return &http.Response{Header: http.Header{"X-Should-Retry": {"false"}}, Body: http.NoBody}, context.DeadlineExceeded
 			}
-			previousWriteDeadline, _ = request.Context().Deadline()
+			lifecycle.writeDeadline, _ = request.Context().Deadline()
 		}
 		if err != nil {
 			return nil, err
@@ -1070,7 +1077,7 @@ func (c *APIClient) requestOptions(ctx context.Context, method string, path stri
 		option.WithMaxRetryDelay(c.effectiveRequestTimeout()),
 		option.WithMiddleware(c.requestTelemetryMiddleware(ctx, method, path, lifecycle)),
 	}
-	// Use the SDK deadline for writes so it covers backoff and response bodies.
+	// The SDK deadline covers the write attempt and its response body.
 	// GET timeouts remain retryable inside the SDK retry loop.
 	if method != http.MethodGet && c.RequestAttemptTimeout > 0 {
 		options = append(options, option.WithRequestTimeout(c.RequestAttemptTimeout))
@@ -1126,8 +1133,22 @@ func (c *APIClient) request(ctx context.Context, method string, path string, pat
 	}
 	defer stopPendingTimer()
 	requestOptions := c.requestOptions(ctx, method, path, lifecycle)
+	callContext := requestContext
 	if noRetry {
 		requestOptions = append(requestOptions, option.WithMaxRetries(0))
+	} else if method != http.MethodGet && c.RequestAttemptTimeout > 0 {
+		// SDK 4.7 waits on the caller context between attempts. Bound the wait
+		// by the last write deadline without shortening an admitted retry.
+		var cancelBackoff context.CancelCauseFunc
+		callContext, cancelBackoff = context.WithCancelCause(requestContext)
+		defer cancelBackoff(nil)
+		requestOptions = append(requestOptions, option.WithOnRetry(func(_ context.Context, _ option.RetryEvent) {
+			if !lifecycle.writeDeadline.IsZero() {
+				lifecycle.writeBackoff = time.AfterFunc(time.Until(lifecycle.writeDeadline), func() {
+					cancelBackoff(context.DeadlineExceeded)
+				})
+			}
+		}))
 	}
 
 	var response map[string]any
@@ -1138,17 +1159,23 @@ func (c *APIClient) request(ctx context.Context, method string, path string, pat
 	}
 	switch method {
 	case http.MethodGet:
-		err = c.Client.Get(requestContext, expandedPath, nil, responseTarget, requestOptions...)
+		err = c.Client.Get(callContext, expandedPath, nil, responseTarget, requestOptions...)
 	case http.MethodPost:
-		err = c.Client.Post(requestContext, expandedPath, body, responseTarget, requestOptions...)
+		err = c.Client.Post(callContext, expandedPath, body, responseTarget, requestOptions...)
 	case http.MethodPut:
-		err = c.Client.Put(requestContext, expandedPath, body, responseTarget, requestOptions...)
+		err = c.Client.Put(callContext, expandedPath, body, responseTarget, requestOptions...)
 	case http.MethodPatch:
-		err = c.Client.Patch(requestContext, expandedPath, body, responseTarget, requestOptions...)
+		err = c.Client.Patch(callContext, expandedPath, body, responseTarget, requestOptions...)
 	case http.MethodDelete:
-		err = c.Client.Delete(requestContext, expandedPath, nil, responseTarget, requestOptions...)
+		err = c.Client.Delete(callContext, expandedPath, nil, responseTarget, requestOptions...)
 	default:
 		return nil, fmt.Errorf("unsupported OpenAI API method %q", method)
+	}
+	if lifecycle.writeBackoff != nil {
+		lifecycle.writeBackoff.Stop()
+	}
+	if errors.Is(err, context.Canceled) && context.Cause(callContext) == context.DeadlineExceeded {
+		err = context.DeadlineExceeded
 	}
 	if responseTarget == &exactResponse {
 		response = map[string]any(exactResponse)
