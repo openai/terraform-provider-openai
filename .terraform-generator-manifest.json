@@ -74,7 +74,7 @@
     "docs/data-sources/workspace_workload_identity_federation_rules.md": "655ca435167cbef7bed117f0f9adb5621af71eea8c66990e4740e5ad532e7214",
     "docs/data-sources/workspace_workload_identity_provider.md": "b52a63d242ea89e18d01cb77bcc57582aeebb50e87e40ab4870c8426ea62d61c",
     "docs/data-sources/workspace_workload_identity_providers.md": "0d847c3d4b2026a676d83d31e18f866db092a2a27b7a524d6cad653f87caaa78",
-    "docs/index.md": "87f1735b7dd454b517df0f646ae748f69a8a3408c63b96575c319b9a1c46532e",
+    "docs/index.md": "1eb793aa9bcda4830c256499056bb43901774641c3a3efedd30aeaab208664de",
     "docs/list-resources/project.md": "f16194b0cdb85b4ec8b7dfcf2af84dfe9aa41fbd08fe62ec7071b922989716ab",
     "docs/resources/certificate.md": "4891a8956ea0478d7322e5b7afed04e420102c82911ce675474ed61926151b14",
     "docs/resources/external_key.md": "1f243f15cf9e307566b436c0637cac4c7cd60c17d8522c30b62fb93dca143c49",
@@ -501,7 +501,7 @@
     "internal/provider/workspace_workload_identity_contract_test.go": "1f5a0efec410ddab04e1582145cf24df7d8c2013cf549ac387821b94cc0714fe",
     "internal/provider/workspace_workload_identity_protocol_test.go": "b750e0414f7d164a85c645498523b596a8af7c0e02ad94bcb2b8ecc97d315dec",
     "main.go": "bbf7b87127a002ba12400fabede83dfcbfd9d376ab8db85c889f60645011bb2a",
-    "templates/index.md.tmpl": "2769d426333c9d5e895b49294dcee58f352c3416631c35b0ef8955d3fdc21963",
+    "templates/index.md.tmpl": "e5b543f22663ecefba4c38d6948c363f72f78b36c71a4a76d9135d6e2351f299",
     "terraform-registry-manifest.json": "f809ab383cca0a5f83072981c64208cbd7fa67e986a86ee02dd2c82333221e32",
     "tools/tools.go": "1800a8d63e159c397f04d4546c6a25109b7757ea7edef90b02e88257c52c9d31"
   },
