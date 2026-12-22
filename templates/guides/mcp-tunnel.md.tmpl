@@ -89,30 +89,28 @@ Terraform.
 
 ## Use a local development build
 
-To test changes from a provider checkout, build it to a local directory:
+From a provider checkout, create a private temporary directory for the
+development build and Terraform CLI configuration:
 
 ```sh
-mkdir -p /tmp/openai-tunnel-provider
-go build -o /tmp/openai-tunnel-provider/terraform-provider-openai .
-```
+dev_dir="$(mktemp -d)" || exit 1
+go build -o "$dev_dir/terraform-provider-openai" .
 
-Create `/tmp/openai-tunnel-provider.tfrc` with the following Terraform CLI
-configuration:
-
-```hcl
+cat > "$dev_dir/dev.tfrc" <<EOF
 provider_installation {
   dev_overrides {
-    "openai/openai" = "/tmp/openai-tunnel-provider"
+    "openai/openai" = "$dev_dir"
   }
   direct {}
 }
+EOF
+export TF_CLI_CONFIG_FILE="$dev_dir/dev.tfrc"
 ```
 
-Set `TF_CLI_CONFIG_FILE` to that file, then run Terraform in the directory
-containing the minimal configuration above:
+In the same shell, run Terraform in the directory containing the minimal
+configuration above:
 
 ```sh
-export TF_CLI_CONFIG_FILE=/tmp/openai-tunnel-provider.tfrc
 terraform validate
 terraform plan
 terraform apply
@@ -125,6 +123,13 @@ configuration using only the local OpenAI provider, run these commands directly;
 `terraform init` resolves published versions and does not install this local
 build. The Kubernetes example also requires its Kubernetes provider to be
 initialized as described in its README.
+
+When finished, unset the override and remove the temporary directory:
+
+```sh
+unset TF_CLI_CONFIG_FILE
+rm -rf "$dev_dir"
+```
 
 ## Adopt or remove a registration
 
