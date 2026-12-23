@@ -16,7 +16,8 @@ import (
 	provider "github.com/openai/terraform-provider-openai/internal/provider"
 )
 
-func TestWorkloadIdentityProtocolLifecycle(t *testing.T) {
+func newWorkloadIdentityServer(t *testing.T) *httptest.Server {
+	t.Helper()
 	var mu sync.Mutex
 	objects := map[string]map[string]any{}
 	updates, deletes, secondPages := 0, 0, 0
@@ -73,6 +74,16 @@ func TestWorkloadIdentityProtocolLifecycle(t *testing.T) {
 				objects[key] = existing
 			} else {
 				updates++
+				existing["updated_at"] = 2
+				// Disabling either resource must leave its omitted settings alone.
+				if body["enabled"] == false {
+					if _, present := body["verification"]; present {
+						t.Error("resent omitted verification")
+					}
+					if _, present := body["permissions"]; present {
+						t.Error("resent omitted permissions")
+					}
+				}
 				if _, exists := body["project_id"]; exists {
 					t.Error("update included immutable project_id")
 				}
@@ -116,19 +127,20 @@ func TestWorkloadIdentityProtocolLifecycle(t *testing.T) {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
 	}))
-	defer server.Close()
-	config := func(updated bool) string {
-		description := `description = "initial"`
-		verification := `verification = { type = "discovery" }`
-		permissions := `permissions = { type = "service_account_default" }`
-		transformations := `attribute_transformations = [{ attribute = "repository", expression = "assertion.repository" }]`
-		if updated {
-			description = ""
-			verification = `verification = { type = "uploaded_jwks", jwks = { keys = [{ kty = "RSA", kid = "synthetic", n = "synthetic", e = "AQAB" }] } }`
-			permissions = `permissions = { type = "restricted", scopes = ["api.responses.write"] }`
-			transformations = ""
+	t.Cleanup(func() {
+		server.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		// Each test changes the provider and rule once.
+		if updates != 2 || deletes != 2 || secondPages == 0 || len(objects) != 0 {
+			t.Errorf("unexpected lifecycle: updates=%d deletes=%d pages=%d remaining=%d", updates, deletes, secondPages, len(objects))
 		}
-		return fmt.Sprintf(`
+	})
+	return server
+}
+
+func workloadIdentityConfig(baseURL, providerSettings, ruleSettings string) string {
+	return fmt.Sprintf(`
 provider "openai" {
   admin_api_key = "sk-admin-synthetic-wif"
   base_url = %q
@@ -138,15 +150,12 @@ resource "openai_workload_identity_provider" "test" {
   issuer = "https://issuer.example.com"
   audience = "openai"
   %s
-  %s
-  %s
 }
 resource "openai_workload_identity_federation_rule" "test" {
   workload_identity_provider_id = openai_workload_identity_provider.test.id
   project_id = "proj_synthetic"
   service_account_id = "svc_synthetic"
   attribute_matchers = { repository = "openai/example", protected = true, repository_id = 9007199254740993 }
-  %s
   %s
 }
 data "openai_workload_identity_provider" "test" {
@@ -163,31 +172,76 @@ data "openai_workload_identity_federation_rules" "test" {
   workload_identity_provider_id = openai_workload_identity_provider.test.id
   depends_on = [openai_workload_identity_federation_rule.test]
 }
-`, server.URL+"/v1", description, verification, transformations, description, permissions)
-	}
+`, baseURL+"/v1", providerSettings, ruleSettings)
+}
+
+func TestWorkloadIdentityProtocolLifecycle(t *testing.T) {
+	server := newWorkloadIdentityServer(t)
+	omitted := workloadIdentityConfig(server.URL, "", "")
+	initial := workloadIdentityConfig(server.URL, `
+  description = "initial"
+  verification = { type = "discovery" }
+  attribute_transformations = [{ attribute = "repository", expression = "assertion.repository" }]`, `
+  description = "initial"
+  permissions = { type = "service_account_default" }`)
+	restricted := workloadIdentityConfig(server.URL,
+		`verification = { type = "uploaded_jwks", jwks = { keys = [{ kty = "RSA", kid = "synthetic", n = "synthetic", e = "AQAB" }] } }`,
+		`permissions = { type = "restricted", scopes = ["api.responses.write"] }`,
+	)
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: map[string]func() (tfprotov6.ProviderServer, error){"openai": providerserver.NewProtocol6WithError(provider.New("test")())},
 		Steps: []resource.TestStep{
-			{Config: config(false), Check: resource.ComposeTestCheckFunc(
+			{Config: initial, Check: resource.ComposeTestCheckFunc(
 				resource.TestCheckResourceAttr("openai_workload_identity_federation_rule.test", "attribute_matchers.repository_id", "9007199254740993"),
 				resource.TestCheckResourceAttr("data.openai_workload_identity_federation_rules.test", "data.0.id", "wifr_synthetic"),
 				resource.TestCheckResourceAttr("data.openai_workload_identity_providers.test", "data.#", "1"),
 			)},
 			{ResourceName: "openai_workload_identity_provider.test", ImportState: true, ImportStateId: "wip_synthetic", ImportStateVerify: true},
 			{ResourceName: "openai_workload_identity_federation_rule.test", ImportState: true, ImportStateId: "wip_synthetic/wifr_synthetic", ImportStateVerify: true},
-			{Config: config(true), Check: resource.ComposeTestCheckFunc(
+			{Config: restricted, Check: resource.ComposeTestCheckFunc(
 				resource.TestCheckResourceAttr("openai_workload_identity_provider.test", "attribute_transformations.#", "0"),
 				resource.TestCheckResourceAttr("openai_workload_identity_provider.test", "verification.type", "uploaded_jwks"),
 				resource.TestCheckResourceAttr("openai_workload_identity_federation_rule.test", "permissions.type", "restricted"),
 			)},
-			{Config: config(true), PlanOnly: true},
+			{Config: restricted, PlanOnly: true},
+			// Imported non-default settings remain unmanaged when omitted.
+			{
+				Config: omitted, ResourceName: "openai_workload_identity_provider.test",
+				ImportState: true, ImportStateKind: resource.ImportBlockWithID, ImportStateId: "wip_synthetic",
+			},
+			{
+				Config: omitted, ResourceName: "openai_workload_identity_federation_rule.test",
+				ImportState: true, ImportStateKind: resource.ImportBlockWithID, ImportStateId: "wip_synthetic/wifr_synthetic",
+			},
+			{Config: omitted, PlanOnly: true},
 		},
 	})
-	mu.Lock()
-	defer mu.Unlock()
-	if updates < 2 || deletes != 2 || secondPages == 0 || len(objects) != 0 {
-		t.Fatalf("unexpected lifecycle: updates=%d deletes=%d pages=%d remaining=%d", updates, deletes, secondPages, len(objects))
-	}
+}
+
+func TestWorkloadIdentityOmittedSettings(t *testing.T) {
+	server := newWorkloadIdentityServer(t)
+	omitted := workloadIdentityConfig(server.URL, "", "")
+	const enabled = `enabled = terraform_data.flag.output`
+	disabled := workloadIdentityConfig(server.URL, enabled, enabled) + `
+resource "terraform_data" "flag" { input = false }
+`
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: map[string]func() (tfprotov6.ProviderServer, error){"openai": providerserver.NewProtocol6WithError(provider.New("test")())},
+		Steps: []resource.TestStep{
+			{Config: omitted, Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr("openai_workload_identity_provider.test", "verification.type", "discovery"),
+				resource.TestCheckResourceAttr("openai_workload_identity_federation_rule.test", "permissions.type", "service_account_default"),
+			)},
+			// enabled is unknown until apply. Both updates must take effect.
+			{Config: disabled, Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr("openai_workload_identity_provider.test", "enabled", "false"),
+				resource.TestCheckResourceAttr("openai_workload_identity_federation_rule.test", "enabled", "false"),
+				resource.TestCheckResourceAttr("openai_workload_identity_provider.test", "updated_at", "2"),
+				resource.TestCheckResourceAttr("openai_workload_identity_federation_rule.test", "updated_at", "2"),
+			)},
+		},
+	})
 }
 
 func TestWorkloadIdentityJWKSNumberRead(t *testing.T) {

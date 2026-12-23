@@ -147,7 +147,7 @@ func (r *ProjectServiceAccountResource) Create(ctx context.Context, req resource
 		resp.Diagnostics.AddError("Invalid response cache key", err.Error())
 		return
 	}
-	responseData, err := r.client.Request(ctx, "POST", "/organization/projects/{project_id}/service_accounts", pathParams, queryParams, body)
+	responseData, err := r.client.RequestWithoutRetries(ctx, "POST", "/organization/projects/{project_id}/service_accounts", pathParams, queryParams, body)
 	if err := r.client.InvalidateResponseCache("project_service_accounts", []string{"project_id"}, pathParams); err != nil {
 		resp.Diagnostics.AddError("Invalid response cache key", err.Error())
 		return

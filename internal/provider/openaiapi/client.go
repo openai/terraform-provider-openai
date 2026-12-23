@@ -2468,6 +2468,16 @@ func malformedResponseFieldError(path string, expected string) error {
 	return fmt.Errorf("response field %q is not %s", path, expected)
 }
 
+func ApplyNonBlankStringResponseField(response map[string]any, path string, target *types.String) error {
+	value, _ := responseValue(response, path)
+	text, ok := value.(string)
+	if !ok || strings.TrimSpace(text) == "" {
+		return malformedResponseFieldError(path, "a nonblank string")
+	}
+	*target = types.StringValue(text)
+	return nil
+}
+
 func ApplyStringResponseField(response map[string]any, paths []string, target *types.String, required bool) error {
 	for _, path := range paths {
 		value, ok := responseValue(response, path)

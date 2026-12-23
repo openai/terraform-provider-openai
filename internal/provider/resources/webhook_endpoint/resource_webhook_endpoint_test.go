@@ -177,6 +177,34 @@ func TestWebhookEndpointCreateRejectsNullSigningSecret(t *testing.T) {
 	}
 }
 
+func TestWebhookEndpointCreatePreservesIDAndSecretOnMalformedTimestamp(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		response := webhookEndpointResponse("created")
+		response["signing_secret"] = webhookTestSecret
+		response["created_at"] = "invalid"
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(response)
+	}))
+	t.Cleanup(server.Close)
+
+	managed := webhookEndpointResource(t, server.URL)
+	state := webhookEndpointSchema(t, managed)
+	plan := webhookEndpointPlan(t, state, webhookEndpointModel("created", types.StringUnknown()))
+	response := &frameworkresource.CreateResponse{State: state}
+	managed.Create(t.Context(), frameworkresource.CreateRequest{Plan: plan}, response)
+	if !response.Diagnostics.HasError() {
+		t.Fatal("create accepted a malformed created_at")
+	}
+
+	var created WebhookEndpointResourceModel
+	if diagnostics := response.State.Get(t.Context(), &created); diagnostics.HasError() {
+		t.Fatal("could not read recovered webhook state")
+	}
+	if created.ID.ValueString() != webhookTestID || created.SigningSecret.ValueString() != webhookTestSecret {
+		t.Fatal("create did not preserve the webhook ID and signing secret")
+	}
+}
+
 func TestWebhookEndpointLifecyclePreservesCreateOnlySigningSecret(t *testing.T) {
 	var requestBodies []map[string]any
 	var requests []string
