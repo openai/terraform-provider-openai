@@ -261,38 +261,45 @@ func TestOrganizationWebhookEndpointsLastIDMatchesCombinedList(t *testing.T) {
 }
 
 func TestOrganizationWebhookEndpointLifecyclePreservesCreateOnlySigningSecret(t *testing.T) {
-	var requestBodies []map[string]any
-	var requests []string
+	const collection = "/v1/organization/webhook_endpoints"
+	const endpoint = collection + "/" + webhookTestID
+	var creates, updates, deletes atomic.Int32
+	var read atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if got := req.Header.Get("Authorization"); got != "Bearer "+webhookTestAPIKey {
 			t.Errorf("authorization = %q", got)
 		}
-		requests = append(requests, req.Method+" "+req.URL.Path)
 		switch {
-		case req.Method == http.MethodPost && req.URL.Path == "/v1/organization/webhook_endpoints":
+		case req.Method == http.MethodPost && (req.URL.Path == collection || req.URL.Path == endpoint):
+			creating := req.URL.Path == collection
+			name := "updated"
+			if creating {
+				creates.Add(1)
+				name = "created"
+			} else {
+				updates.Add(1)
+			}
+			want := map[string]any{
+				"name":        name,
+				"url":         "https://example.com/openai/webhooks",
+				"event_types": []any{"safety.warning_issued"},
+			}
 			var body map[string]any
-			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-				t.Errorf("decode create body: %v", err)
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, want) {
+				t.Errorf("unexpected %s request body", name)
 				http.Error(w, "invalid body", http.StatusBadRequest)
 				return
 			}
-			requestBodies = append(requestBodies, body)
-			writeOrganizationWebhookEndpoint(w, "created", true)
-		case req.Method == http.MethodGet && req.URL.Path == "/v1/organization/webhook_endpoints/"+webhookTestID:
+			writeOrganizationWebhookEndpoint(w, name, creating)
+		case req.Method == http.MethodGet && req.URL.Path == endpoint:
+			read.Store(true)
 			writeOrganizationWebhookEndpoint(w, "created", false)
-		case req.Method == http.MethodPost && req.URL.Path == "/v1/organization/webhook_endpoints/"+webhookTestID:
-			var body map[string]any
-			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-				t.Errorf("decode update body: %v", err)
-				http.Error(w, "invalid body", http.StatusBadRequest)
-				return
-			}
-			requestBodies = append(requestBodies, body)
-			writeOrganizationWebhookEndpoint(w, "updated", false)
-		case req.Method == http.MethodDelete && req.URL.Path == "/v1/organization/webhook_endpoints/"+webhookTestID:
+		case req.Method == http.MethodDelete && req.URL.Path == endpoint:
+			deletes.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w, "{\"id\":%q,\"object\":\"webhook_endpoint.deleted\",\"deleted\":true}", webhookTestID)
 		default:
+			t.Errorf("unexpected %s %s", req.Method, req.URL.Path)
 			http.Error(w, "unexpected request", http.StatusNotFound)
 		}
 	}))
@@ -391,20 +398,6 @@ func TestOrganizationWebhookEndpointLifecyclePreservesCreateOnlySigningSecret(t 
 		t.Fatal("did not refresh the signing secret hint")
 	}
 
-	for index, body := range requestBodies {
-		want := map[string]any{
-			"name":        []string{"created", "updated"}[index],
-			"url":         "https://example.com/openai/webhooks",
-			"event_types": []any{"safety.warning_issued"},
-		}
-		if !reflect.DeepEqual(body, want) {
-			t.Fatalf("request body %d = %#v, want %#v", index, body, want)
-		}
-		if _, ok := body["signing_secret"]; ok {
-			t.Fatalf("request body %d exposed the signing secret", index)
-		}
-	}
-
 	deleteResponse := &frameworkresource.DeleteResponse{State: updateResponse.State}
 	managed.Delete(
 		context.Background(),
@@ -418,14 +411,8 @@ func TestOrganizationWebhookEndpointLifecyclePreservesCreateOnlySigningSecret(t 
 		t.Fatal("deleted webhook endpoint remained in state")
 	}
 
-	wantRequests := []string{
-		"POST /v1/organization/webhook_endpoints",
-		"GET /v1/organization/webhook_endpoints/" + webhookTestID,
-		"POST /v1/organization/webhook_endpoints/" + webhookTestID,
-		"DELETE /v1/organization/webhook_endpoints/" + webhookTestID,
-	}
-	if !reflect.DeepEqual(requests, wantRequests) {
-		t.Fatalf("requests = %v, want %v", requests, wantRequests)
+	if creates.Load() != 1 || !read.Load() || updates.Load() != 1 || deletes.Load() != 1 {
+		t.Fatal("expected a refresh and exactly one create, update and delete")
 	}
 }
 

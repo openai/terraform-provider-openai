@@ -194,6 +194,41 @@ func (r *WebhookEndpointResource) Create(ctx context.Context, req resource.Creat
 		resp.Diagnostics.AddError("Invalid OpenAI API response", err.Error())
 		return
 	}
+	if err := openaiapi.ValidatePathParameter("id", data.ID.ValueString()); err != nil {
+		resp.Diagnostics.AddError("Invalid OpenAI API response", err.Error())
+		return
+	}
+	if data.ID.IsUnknown() {
+		data.ID = types.StringNull()
+	}
+	if data.Object.IsUnknown() {
+		data.Object = types.StringNull()
+	}
+	if data.CreatedAt.IsUnknown() {
+		data.CreatedAt = types.Int64Null()
+	}
+	if data.UpdatedAt.IsUnknown() {
+		data.UpdatedAt = types.Int64Null()
+	}
+	if data.SigningSecretHint.IsUnknown() {
+		data.SigningSecretHint = types.StringNull()
+	}
+	if data.SigningSecret.IsUnknown() {
+		data.SigningSecret = types.StringNull()
+	}
+	createdResourceID := data.ID
+	recoverCreatedResource := true
+	defer func() {
+		if !recoverCreatedResource || !resp.Diagnostics.HasError() {
+			return
+		}
+		data.ID = createdResourceID
+		resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	}()
+	if err := openaiapi.ApplyStringResponseField(responseData, []string{"signing_secret"}, &data.SigningSecret, true); err != nil {
+		resp.Diagnostics.AddError("Invalid OpenAI API response", err.Error())
+		return
+	}
 	if err := openaiapi.ApplyStringResponseField(responseData, []string{"name"}, &data.Name, false); err != nil {
 		resp.Diagnostics.AddError("Invalid OpenAI API response", err.Error())
 		return
@@ -222,11 +257,10 @@ func (r *WebhookEndpointResource) Create(ctx context.Context, req resource.Creat
 		resp.Diagnostics.AddError("Invalid OpenAI API response", err.Error())
 		return
 	}
-	if err := openaiapi.ApplyStringResponseField(responseData, []string{"signing_secret"}, &data.SigningSecret, true); err != nil {
-		resp.Diagnostics.AddError("Invalid OpenAI API response", err.Error())
-		return
-	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	if !resp.Diagnostics.HasError() {
+		recoverCreatedResource = false
+	}
 }
 
 func (r *WebhookEndpointResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {

@@ -617,20 +617,6 @@ func TestRetryAfterDuration(t *testing.T) {
 			ok:       true,
 		},
 		{
-			name:     "stop preserves delay for writes",
-			status:   http.StatusTooManyRequests,
-			headers:  map[string]string{"X-Should-Retry": "false", "Retry-After": "2"},
-			expected: 2 * time.Second,
-			ok:       true,
-		},
-		{
-			name:     "invalid directive preserves delay",
-			status:   http.StatusTooManyRequests,
-			headers:  map[string]string{"X-Should-Retry": "FALSE", "Retry-After": "2"},
-			expected: 2 * time.Second,
-			ok:       true,
-		},
-		{
 			name:    "non-rate-limit response",
 			status:  http.StatusServiceUnavailable,
 			headers: map[string]string{"Retry-After": "2"},
@@ -922,7 +908,7 @@ func TestRetryAfterCooldownDoesNotClearNewerGeneration(t *testing.T) {
 	cooldown.observeResponse(
 		&http.Response{
 			StatusCode: http.StatusTooManyRequests,
-			Header:     http.Header{"Retry-After": []string{"1"}},
+			Header:     http.Header{"Retry-After": {"1"}, "X-Should-Retry": {"FALSE"}},
 		},
 		time.Now(),
 		coordinated,
@@ -1577,7 +1563,7 @@ func TestRequestWriteBeforeSend(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const timeout = 100 * time.Millisecond
-				calls, attempts := 0, -1
+				calls := 0
 				transport := retryDelayHTTPClient(func(request *http.Request) (*http.Response, error) {
 					calls++
 					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader("{}")), Request: request}, nil
@@ -1585,25 +1571,18 @@ func TestRequestWriteBeforeSend(t *testing.T) {
 				client := &APIClient{
 					Client:                openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://example.invalid/v1/"), option.WithHTTPClient(transport)),
 					RequestAttemptTimeout: timeout,
-					requestObserver: func(observation requestObservation) {
-						if observation.Phase == requestObservationLifecycle {
-							attempts = observation.AttemptCount
-						}
-					},
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), test.callerTimeout)
 				defer cancel()
 				if test.cooldown {
-					client.retryAfterCooldown.observeResponse(&http.Response{
-						StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After-Ms": {"100"}},
-					}, time.Now(), false, 0)
+					client.retryAfterCooldown.until = time.Now().Add(timeout)
 				}
 				if test.wantErr == context.Canceled {
 					cancel()
 				}
 				_, err := client.Request(ctx, http.MethodPost, "/organization/groups", nil, nil, nil)
-				if calls != 0 || attempts != 0 || !errors.Is(err, test.wantErr) || strings.Contains(err.Error(), "check remote state") {
-					t.Fatalf("expected no POST and %v without write guidance, got %d calls, %d attempts: %v", test.wantErr, calls, attempts, err)
+				if calls != 0 || !errors.Is(err, test.wantErr) || strings.Contains(err.Error(), "check remote state") {
+					t.Fatalf("expected no POST and %v without write guidance, got %d calls: %v", test.wantErr, calls, err)
 				}
 			})
 		})

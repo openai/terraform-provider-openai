@@ -58,6 +58,38 @@ func NewWorkloadIdentityFederationRuleResource() resource.Resource {
 	return &WorkloadIdentityFederationRuleResource{}
 }
 
+var _ resource.ResourceWithModifyPlan = &WorkloadIdentityFederationRuleResource{}
+
+func (r *WorkloadIdentityFederationRuleResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+
+	if !req.Config.Raw.IsFullyKnown() {
+		return
+	}
+
+	// An omitted computed object can make unrelated computed fields unknown.
+	// Preserve a no-op plan only when every configured value still matches state.
+	for name, attribute := range req.Plan.Schema.GetAttributes() {
+		var planned, configured, prior attr.Value
+		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(name), &planned)...)
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root(name), &configured)...)
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root(name), &prior)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if planned.Equal(prior) {
+			continue
+		}
+		if attribute.IsComputed() && configured.IsNull() && planned.IsUnknown() {
+			continue
+		}
+		return
+	}
+	resp.Plan.Raw = req.State.Raw
+}
+
 func (r *WorkloadIdentityFederationRuleResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = "openai_workload_identity_federation_rule"
 }

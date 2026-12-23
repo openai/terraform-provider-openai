@@ -153,7 +153,7 @@ func (r *CertificateResource) Create(ctx context.Context, req resource.CreateReq
 	body := map[string]any{}
 	openaiapi.AddStringBodyField(body, "name", data.Name)
 	openaiapi.AddStringBodyField(body, "certificate", data.Certificate)
-	responseData, err := r.client.Request(ctx, "POST", "/organization/certificates", pathParams, queryParams, body)
+	responseData, err := r.client.RequestWithoutRetries(ctx, "POST", "/organization/certificates", pathParams, queryParams, body)
 	if err != nil {
 		resp.Diagnostics.AddError("OpenAI API request failed", err.Error())
 		return
@@ -199,6 +199,9 @@ func (r *CertificateResource) Read(ctx context.Context, req resource.ReadRequest
 		"certificate_id": data.CertificateID.ValueString(),
 	}
 	queryParams := map[string]string{}
+	if data.Certificate.IsNull() {
+		queryParams["include[]"] = "content"
+	}
 	responseData, err := r.client.Request(ctx, "GET", "/organization/certificates/{certificate_id}", pathParams, queryParams, nil)
 	if err != nil {
 		if openaiapi.IsNotFound(err) {
@@ -207,6 +210,12 @@ func (r *CertificateResource) Read(ctx context.Context, req resource.ReadRequest
 		}
 		resp.Diagnostics.AddError("OpenAI API request failed", err.Error())
 		return
+	}
+	if data.Certificate.IsNull() {
+		if err := openaiapi.ApplyNonBlankStringResponseField(responseData, "certificate_details.content", &data.Certificate); err != nil {
+			resp.Diagnostics.AddError("Invalid OpenAI API response", err.Error())
+			return
+		}
 	}
 	if err := openaiapi.ApplyStringResponseField(responseData, []string{"id"}, &data.CertificateID, true); err != nil {
 		resp.Diagnostics.AddError("Invalid OpenAI API response", err.Error())
