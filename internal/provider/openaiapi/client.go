@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -468,10 +469,16 @@ func IsNotFoundMessageOrDetail(err error, message string) bool {
 	if apiErr.RawJSON() != "" || apiErr.Response == nil || apiErr.Response.Body == nil {
 		return false
 	}
-	return hasExactErrorDetail(apiErr.Response, message)
+	var envelope struct {
+		Detail string `json:"detail"`
+	}
+	return decodeErrorEnvelope(apiErr.Response, &envelope) && envelope.Detail == message
 }
 
-func hasExactErrorDetail(response *http.Response, message string) bool {
+func decodeErrorEnvelope(response *http.Response, envelope any) bool {
+	if response.Body == nil {
+		return false
+	}
 	// The SDK keeps the full response body, but only decodes the nested error.
 	const maxErrorDetailBytes = 16 << 10
 	body := response.Body
@@ -483,10 +490,7 @@ func hasExactErrorDetail(response *http.Response, message string) bool {
 	if err != nil || len(data) > maxErrorDetailBytes {
 		return false
 	}
-	var envelope struct {
-		Detail string `json:"detail"`
-	}
-	return json.Unmarshal(data, &envelope) == nil && envelope.Detail == message
+	return json.Unmarshal(data, envelope) == nil
 }
 
 func ValidatePathParameter(name string, value string) error {
@@ -855,6 +859,56 @@ func (c *APIClient) effectiveRequestMaxRetries(method string) int {
 	return defaultRequestMaxRetries
 }
 
+// Older SDKs return a JSON type error when "error" is a string. Recover
+// only a forbidden response, leaving transport and success decoding errors alone.
+func permissionDiagnostic(err error, response *http.Response) error {
+	var apiErr *openai.Error
+	if !errors.As(err, &apiErr) {
+		var typeErr *json.UnmarshalTypeError
+		if response == nil || response.StatusCode != http.StatusForbidden || !errors.As(err, &typeErr) {
+			return err
+		}
+		apiErr = &openai.Error{StatusCode: response.StatusCode, Request: response.Request, Response: response}
+		var envelope struct {
+			Error string `json:"error"`
+		}
+		if decodeErrorEnvelope(response, &envelope) {
+			apiErr.Message = envelope.Error
+		}
+		err = apiErr
+	}
+	if apiErr.StatusCode != http.StatusForbidden {
+		return err
+	}
+
+	// Messages can contain credentials and customer data. Only report known
+	// scope names, never the rest of the server's message.
+	message := strings.TrimPrefix(apiErr.Message, "You have insufficient permissions for this operation. ")
+	missing, ok := strings.CutPrefix(message, "Missing scopes: ")
+	if !ok {
+		return err
+	}
+	list, _, _ := strings.Cut(missing, ". ")
+	var scopes []string
+	for name := range strings.SplitSeq(strings.TrimSuffix(list, "."), ",") {
+		name = strings.TrimSpace(name)
+		switch name {
+		case "api.management.read", "api.management.write",
+			"api.organization.webhooks.read", "api.organization.webhooks.write",
+			"api.webhooks.read", "api.webhooks.write",
+			"chatgpt.workspace.workload_identity.write",
+			"tenant.workload_identity.read", "tenant.workload_identity.write":
+			if !slices.Contains(scopes, name) {
+				scopes = append(scopes, name)
+			}
+		}
+	}
+	if len(scopes) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w. Missing scopes: %s. Check your role and API key permissions.", err, strings.Join(scopes, ", "))
+}
+
 func requestErrorStatusCode(err error) int {
 	var apiErr *openai.Error
 	if errors.As(err, &apiErr) {
@@ -1132,7 +1186,8 @@ func (c *APIClient) request(ctx context.Context, method string, path string, pat
 		})
 	}
 	defer stopPendingTimer()
-	requestOptions := c.requestOptions(ctx, method, path, lifecycle)
+	var httpResponse *http.Response
+	requestOptions := append(c.requestOptions(ctx, method, path, lifecycle), option.WithResponseInto(&httpResponse))
 	callContext := requestContext
 	if noRetry {
 		requestOptions = append(requestOptions, option.WithMaxRetries(0))
@@ -1240,7 +1295,7 @@ func (c *APIClient) request(ctx context.Context, method string, path string, pat
 				context.DeadlineExceeded,
 			)
 		}
-		return nil, err
+		return nil, permissionDiagnostic(err, httpResponse)
 	}
 	if response == nil {
 		response = map[string]any{}
