@@ -7,7 +7,7 @@ require (
 	github.com/hashicorp/terraform-plugin-go v0.31.0
 	github.com/hashicorp/terraform-plugin-log v0.11.0
 	github.com/hashicorp/terraform-plugin-testing v1.16.0
-	github.com/openai/openai-go/v4 v4.7.0
+	github.com/openai/openai-go/v4 v4.13.0
 	github.com/pelletier/go-toml/v2 v2.4.3
 	golang.org/x/net v0.64.0
 )
