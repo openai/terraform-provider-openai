@@ -50,6 +50,15 @@ func TestNonIdempotentCreatesDoNotRetryGatewayFailures(t *testing.T) {
 	}
 }
 
+func TestProjectServiceAccountMissingScope(t *testing.T) {
+	checkCreateIsAttemptedOnce(t, "openai_project_service_account", `project_id = "proj_test"
+  name       = "test"`, `(?s)403 Forbidden.*Missing scopes:\s+api\.management\.write`, func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, `{"error":"You have insufficient permissions for this operation. Missing scopes: api.management.write. Check that you have the correct role in your organization."}`)
+	})
+}
+
 func TestProjectCreateDoesNotRetryLostResponse(t *testing.T) {
 	checkCreateIsAttemptedOnce(t, "openai_project", `name = "test"`, "OpenAI API request failed", func(http.ResponseWriter) {
 		panic(http.ErrAbortHandler)

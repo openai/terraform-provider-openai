@@ -586,6 +586,56 @@ func TestCachedRequestsRejectOversizedResponses(t *testing.T) {
 		t.Fatalf("oversized response was retried or cached; got %d upstream requests", calls.Load())
 	}
 }
+func TestRequestPermissionDiagnostics(t *testing.T) {
+	const forbidden = "OpenAI API error: 403 Forbidden"
+	const guidance = forbidden + ". Missing scopes: api.management.write. Check your role and API key permissions."
+	const message = "You have insufficient permissions for this operation. Missing scopes: api.management.write. Check your role. synthetic-secret"
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"string", 403, `{"error":"` + message + `"}`, guidance},
+		{"object", 403, `{"error":{"code":"denied","message":"` + message + `"}}`, guidance},
+		{"escaped", 403, `{"error":"Missing scopes: api.management.\u0077rite."}`, guidance},
+		{"multiple", 403, `{"error":{"message":"Missing scopes: api.webhooks.read, api.webhooks.write, api.webhooks.read, synthetic-secret."}}`,
+			forbidden + ". Missing scopes: api.webhooks.read, api.webhooks.write. Check your role and API key permissions."},
+		{"unknown scope", 403, `{"error":"Missing scopes: api.management.write.synthetic-secret."}`, forbidden},
+		{"embedded", 403, `{"error":"synthetic-secret Missing scopes: api.management.write."}`, forbidden},
+		{"unrelated", 403, `{"error":{"message":"synthetic-secret"}}`, forbidden},
+		{"truncated", 403, `{"error":"` + message + `"`, forbidden},
+		{"unexpected", 403, `{"error":["synthetic-secret"]}`, forbidden},
+		{"other status", 401, `{"error":{"message":"` + message + `"}}`, "OpenAI API error: 401 Unauthorized"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(server.Close)
+			client := &APIClient{Client: newTestClient(server)}
+			_, err := client.RequestWithoutRetries(t.Context(), http.MethodPost, "/organization/projects/{project_id}/service_accounts",
+				map[string]string{"project_id": "proj_test"}, nil, map[string]any{"name": "test", "create_service_account_only": true})
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("unexpected diagnostic %v, want %q", err, tc.want)
+			}
+			var apiErr *openai.Error
+			if !errors.As(err, &apiErr) || apiErr.StatusCode != tc.status || apiErr.Response == nil {
+				t.Fatal("lost the underlying API error")
+			}
+			if tc.name == "object" && !IsAPIError(err, tc.status, "denied") {
+				t.Fatal("lost API error code")
+			}
+			raw, readErr := io.ReadAll(apiErr.Response.Body)
+			if readErr != nil || string(raw) != tc.body {
+				t.Fatal("lost the original response body")
+			}
+		})
+	}
+}
+
 func TestRetryAfterDuration(t *testing.T) {
 	now := time.Date(2026, time.July, 20, 12, 0, 0, 0, time.UTC)
 	tests := []struct {
