@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.5.1](https://github.com/openai/terraform-provider-openai/compare/v2.5.0...v2.5.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* handle create retries, webhook state, certificate imports and workload identity plans ([#213](https://github.com/openai/terraform-provider-openai/issues/213)) ([0566953](https://github.com/openai/terraform-provider-openai/commit/0566953df33c4e3a81ac7c3918b3d77097c2bc8c))
+* report missing permission scopes on forbidden API requests ([#217](https://github.com/openai/terraform-provider-openai/issues/217)) ([fb9a153](https://github.com/openai/terraform-provider-openai/commit/fb9a153b9e395dd0249cce39874074a3f4d3a52b))
+
 ## [2.5.0](https://github.com/openai/terraform-provider-openai/compare/v2.4.0...v2.5.0) (2026-12-21)
 
 
