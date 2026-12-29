@@ -115,7 +115,7 @@ func (r *TenantWorkloadIdentityFederationRuleResource) Metadata(ctx context.Cont
 
 func (r *TenantWorkloadIdentityFederationRuleResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Beta. Map an external identity to an existing principal in a ChatGPT workspace or to an existing project service account in an API organization. Exactly one destination is required. Destinations must already be linked to the tenant. A tenant identity provider currently supports one API organization and multiple ChatGPT workspaces. Terraform needs tenant.workload_identity.read and tenant.workload_identity.write to manage this resource.\n\nAuthentication: Set the tenant_admin_api_key provider attribute or OPENAI_TENANT_ADMIN_KEY environment variable for the tenant API audience; with a custom tenant_base_url, set the tenant_admin_api_key provider attribute explicitly.",
+		MarkdownDescription: "Beta. Map an external identity to an existing principal in a ChatGPT workspace or to an existing project service account in an API organization. Each rule targets one workspace or API organization already linked to the tenant. Create a separate rule for each destination and principal. Terraform needs tenant.workload_identity.read and tenant.workload_identity.write to manage this resource.\n\nAuthentication: Set the tenant_admin_api_key provider attribute or OPENAI_TENANT_ADMIN_KEY environment variable for the tenant API audience; with a custom tenant_base_url, set the tenant_admin_api_key provider attribute explicitly.",
 		Attributes: map[string]schema.Attribute{
 			"workload_identity_provider_id": schema.StringAttribute{
 				MarkdownDescription: "workload identity provider id",

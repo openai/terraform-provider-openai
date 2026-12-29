@@ -22,10 +22,13 @@ Existing Platform resource names, configuration, and import IDs keep working.
 Use the new resource names when the workspace or tenant owns the provider.
 Import does not change ownership.
 
-Each tenant rule has exactly one `workspace_target` or
-`api_organization_target`. The destination must already be linked to the
-tenant. A tenant provider currently supports multiple ChatGPT workspaces and
-one API organization.
+For each tenant rule, set either `workspace_target` or
+`api_organization_target`. The workspace or API organization must already be
+linked to the tenant. Create a separate rule for each destination and principal.
+
+For Codex, set `OPENAI_FEDERATION_RULE_ID` to the workspace or tenant
+rule's `id`. Follow the [Codex setup guide](https://help.openai.com/en/articles/20001726-codex-workload-identity-federation)
+to configure the identity token and verify the login.
 
 ## Credentials
 
